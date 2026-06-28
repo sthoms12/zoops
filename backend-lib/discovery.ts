@@ -383,6 +383,7 @@ export function syncServicesFromLogs(): { added: string[]; removed: number } {
       notes=excluded.notes,
       last_checked_at=excluded.last_checked_at,
       updated_at=excluded.updated_at
+    -- endpoint and port are intentionally not overwritten so manually set URLs persist
   `);
 
   const added: string[] = [];
