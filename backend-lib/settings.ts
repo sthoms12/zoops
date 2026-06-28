@@ -26,3 +26,12 @@ export function getRuntimePort(): number {
   if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
   return Number(config.local_port) || 50165;
 }
+
+export function getSpaceBaseUrl(): string {
+  const setting = getSetting("spaceBaseUrl", "");
+  if (setting) return setting;
+  // Derive from ZO_BASE_URL: https://handle.zo.computer → https://handle.zo.space
+  const zoBase = process.env.ZO_BASE_URL || "";
+  if (zoBase.includes(".zo.computer")) return zoBase.replace(".zo.computer", ".zo.space");
+  return "";
+}

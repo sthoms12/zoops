@@ -2,7 +2,7 @@ import { execSync } from "child_process";
 import { existsSync, readdirSync, statSync, readFileSync } from "fs";
 import { join, dirname, basename } from "path";
 import { db, generateId, now } from "./db";
-import { getWorkspaceRoots } from "./settings";
+import { getWorkspaceRoots, getSpaceBaseUrl } from "./settings";
 
 const SECRET_PATTERNS = /key|token|secret|password|pass|pwd|auth|bearer|credential/i;
 
@@ -317,7 +317,7 @@ export function syncSpaceRoutesFromSnapshot(): { added: string[]; removed: numbe
     routes = JSON.parse(readFileSync(snapshotPath, "utf-8")) as RouteEntry[];
   } catch { return { added: [], removed: 0, total: 0 }; }
 
-  const BASE = "https://thomstech.zo.space";
+  const BASE = getSpaceBaseUrl();
   const upsert = db.prepare(`
     INSERT INTO services (id, name, type, status, endpoint, notes, last_checked_at, updated_at)
     VALUES (?, ?, 'space-page', 'detected', ?, ?, datetime('now'), datetime('now'))
