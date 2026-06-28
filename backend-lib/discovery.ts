@@ -263,7 +263,7 @@ export function persistDiscovery(items: DiscoveredItem[]) {
   }
 }
 
-export function syncZoSitesToServices(): { added: string[]; total: number } {
+export function syncZoSitesToServices(): { added: string[]; removed: number; total: number } {
   const zosites = getWorkspaceRoots().flatMap(root => findFiles(root, "zosite.json"));
   const upsert = db.prepare(`
     INSERT INTO services (id, name, type, status, endpoint, port, notes, last_checked_at, updated_at)
@@ -276,11 +276,13 @@ export function syncZoSitesToServices(): { added: string[]; total: number } {
       updated_at=excluded.updated_at
   `);
   const added: string[] = [];
+  const validIds: string[] = [];
   for (const p of zosites) {
     try {
       const cfg = JSON.parse(safeRead(p, 64 * 1024));
       const name: string = cfg.name || basename(dirname(p));
       const id = name.replace(/[^a-zA-Z0-9]/g, "_");
+      validIds.push(id);
       const port: number | null = cfg.local_port || cfg.publish?.published_port || null;
       const publishLabel = cfg.publish?.label ? ` · label ${cfg.publish.label}` : "";
       const notes = `Zo Site in ${dirname(p)}${publishLabel}`;
@@ -289,19 +291,31 @@ export function syncZoSitesToServices(): { added: string[]; total: number } {
       if (!existing && result.changes > 0) added.push(name);
     } catch {}
   }
+  // Remove zo-site entries whose zosite.json no longer exists
+  let removed = 0;
+  if (validIds.length > 0) {
+    const placeholders = validIds.map(() => "?").join(",");
+    removed = (db.prepare(`DELETE FROM services WHERE type='zo-site' AND id NOT IN (${placeholders})`).run(...validIds)).changes;
+  } else {
+    removed = (db.prepare("DELETE FROM services WHERE type='zo-site'").run()).changes;
+  }
   const total = (db.prepare("SELECT COUNT(*) as c FROM services WHERE type='zo-site'").get() as { c: number })?.c ?? 0;
-  return { added, total };
+  return { added, removed, total };
 }
 
-export function syncSpaceRoutesFromSnapshot(): { added: string[]; total: number } {
+export function syncSpaceRoutesFromSnapshot(): { added: string[]; removed: number; total: number } {
   const snapshotPath = join(import.meta.dir, "space-routes-snapshot.json");
-  if (!existsSync(snapshotPath)) return { added: [], total: 0 };
+  if (!existsSync(snapshotPath)) {
+    // No snapshot — remove all space-page entries so stale ones don't linger
+    const removed = (db.prepare("DELETE FROM services WHERE type='space-page'").run()).changes;
+    return { added: [], removed, total: 0 };
+  }
 
   type RouteEntry = { path: string; route_type: string; public: boolean };
   let routes: RouteEntry[] = [];
   try {
     routes = JSON.parse(readFileSync(snapshotPath, "utf-8")) as RouteEntry[];
-  } catch { return { added: [], total: 0 }; }
+  } catch { return { added: [], removed: 0, total: 0 }; }
 
   const BASE = "https://thomstech.zo.space";
   const upsert = db.prepare(`
@@ -316,11 +330,13 @@ export function syncSpaceRoutesFromSnapshot(): { added: string[]; total: number 
   `);
 
   const added: string[] = [];
+  const validIds: string[] = [];
   for (const r of routes) {
     // Skip internal probes and all API routes
     if (r.path.startsWith("/__") || r.route_type === "api") continue;
     const slug = r.path.replace(/^\//, "") || "home";
     const id = `space_${slug}`;
+    validIds.push(id);
     const knownLabels: Record<string, string> = { "zoops": "ZoOps" };
     const defaultLabel = r.path === "/" ? "Home" : slug.split("-").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
     const label = knownLabels[slug] ?? defaultLabel;
@@ -333,8 +349,65 @@ export function syncSpaceRoutesFromSnapshot(): { added: string[]; total: number 
     if (!existing) added.push(name);
   }
 
+  // Remove space-page entries no longer in the snapshot
+  let removed = 0;
+  if (validIds.length > 0) {
+    const placeholders = validIds.map(() => "?").join(",");
+    removed = (db.prepare(`DELETE FROM services WHERE type='space-page' AND id NOT IN (${placeholders})`).run(...validIds)).changes;
+  } else {
+    removed = (db.prepare("DELETE FROM services WHERE type='space-page'").run()).changes;
+  }
+
   const total = (db.prepare("SELECT COUNT(*) as c FROM services WHERE type='space-page'").get() as { c: number })?.c ?? 0;
-  return { added, total };
+  return { added, removed, total };
+}
+
+export function syncServicesFromLogs(): { added: string[]; removed: number } {
+  let logNames: string[] = [];
+  try {
+    logNames = readdirSync("/dev/shm")
+      .filter(f =>
+        f.endsWith(".log") &&
+        !f.endsWith("_err.log") &&
+        !f.endsWith("-proxy.log") &&
+        !f.endsWith("-browser.log")
+      )
+      .map(f => f.replace(/\.log$/, ""));
+  } catch { return { added: [], removed: 0 }; }
+
+  const upsert = db.prepare(`
+    INSERT INTO services (id, name, type, status, notes, last_checked_at, updated_at)
+    VALUES (?, ?, 'service', 'detected', ?, datetime('now'), datetime('now'))
+    ON CONFLICT(id) DO UPDATE SET
+      name=excluded.name,
+      notes=excluded.notes,
+      last_checked_at=excluded.last_checked_at,
+      updated_at=excluded.updated_at
+  `);
+
+  const added: string[] = [];
+  const validIds: string[] = [];
+  for (const name of logNames) {
+    const id = name.replace(/[^a-zA-Z0-9]/g, "_");
+    validIds.push(id);
+    const notes = `Auto-detected from /dev/shm/${name}.log`;
+    const existing = db.prepare("SELECT id, type FROM services WHERE id=?").get(id) as { id: string; type: string } | null;
+    // Don't overwrite an entry already managed by another sync (zo-site, space-page, zo-space)
+    if (existing && existing.type !== "service") continue;
+    upsert.run(id, name, notes);
+    if (!existing) added.push(name);
+  }
+
+  // Remove log-based service entries whose log files no longer exist
+  let removed = 0;
+  if (validIds.length > 0) {
+    const placeholders = validIds.map(() => "?").join(",");
+    removed = (db.prepare(`DELETE FROM services WHERE type='service' AND id NOT IN (${placeholders})`).run(...validIds)).changes;
+  } else {
+    removed = (db.prepare("DELETE FROM services WHERE type='service'").run()).changes;
+  }
+
+  return { added, removed };
 }
 
 export function detectServicesFromLogs(): Array<{ name: string; logPath: string; errPath: string | null }> {

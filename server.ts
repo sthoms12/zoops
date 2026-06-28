@@ -2,7 +2,7 @@ import { serveStatic } from "hono/bun";
 import { Hono } from "hono";
 import config from "./zosite.json";
 import { db, initDb, generateId, now } from "./backend-lib/db";
-import { runDiscovery, persistDiscovery, detectServicesFromLogs, syncZoSitesToServices, syncSpaceRoutesFromSnapshot } from "./backend-lib/discovery";
+import { runDiscovery, persistDiscovery, detectServicesFromLogs, syncZoSitesToServices, syncSpaceRoutesFromSnapshot, syncServicesFromLogs } from "./backend-lib/discovery";
 import { runHealthCheck } from "./backend-lib/health";
 import { seedIfEmpty } from "./backend-lib/seed";
 import { syncAutomationsFromSnapshot, syncAutomationsFromZo } from "./backend-lib/automations";
@@ -104,10 +104,15 @@ setTimeout(() => {
     const items = runDiscovery();
     persistDiscovery(items);
     console.log(`ZoOps: discovered ${items.length} local items`);
-    const sync = syncZoSitesToServices();
-    if (sync.added.length > 0) console.log(`ZoOps: auto-synced new Zo Sites: ${sync.added.join(", ")}`);
+    const siteSync = syncZoSitesToServices();
+    if (siteSync.added.length > 0) console.log(`ZoOps: auto-synced new Zo Sites: ${siteSync.added.join(", ")}`);
+    if (siteSync.removed > 0) console.log(`ZoOps: removed ${siteSync.removed} stale Zo Site(s)`);
     const spaceSync = syncSpaceRoutesFromSnapshot();
     if (spaceSync.added.length > 0) console.log(`ZoOps: synced space routes: ${spaceSync.added.join(", ")}`);
+    if (spaceSync.removed > 0) console.log(`ZoOps: removed ${spaceSync.removed} stale space route(s)`);
+    const logSync = syncServicesFromLogs();
+    if (logSync.added.length > 0) console.log(`ZoOps: detected new services: ${logSync.added.join(", ")}`);
+    if (logSync.removed > 0) console.log(`ZoOps: removed ${logSync.removed} stale log-based service(s)`);
   } catch (e) {
     console.error("Discovery scan error:", e);
   }
@@ -140,6 +145,7 @@ setInterval(() => {
     persistDiscovery(items);
     syncZoSitesToServices();
     syncSpaceRoutesFromSnapshot();
+    syncServicesFromLogs();
   } catch (e) {
     console.error("Background scan error:", e);
   }
@@ -225,7 +231,13 @@ app.post("/api/sites/sync", c => {
   try {
     const result = syncZoSitesToServices();
     const spaceResult = syncSpaceRoutesFromSnapshot();
-    return c.json({ ok: true, added: [...result.added, ...spaceResult.added], total: result.total + spaceResult.total });
+    const logResult = syncServicesFromLogs();
+    return c.json({
+      ok: true,
+      added: [...result.added, ...spaceResult.added, ...logResult.added],
+      removed: (result.removed ?? 0) + (spaceResult.removed ?? 0) + logResult.removed,
+      total: result.total + spaceResult.total,
+    });
   } catch (e: any) {
     return c.json({ error: e.message }, 500);
   }
