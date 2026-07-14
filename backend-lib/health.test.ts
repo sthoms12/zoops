@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deriveCompositeHealth, type CompositeHealthInput } from "./health";
+import { affectsOperationalHealth, deriveCompositeHealth, type CompositeHealthInput } from "./health";
 
 const healthy: CompositeHealthInput = {
   hostFailed: false, hostWarning: false, failedServices: 0, warningServices: 0,
@@ -26,5 +26,16 @@ describe("deriveCompositeHealth", () => {
 
   test("critical application errors make overall health failed", () => {
     expect(deriveCompositeHealth({ ...healthy, recentErrors: 1, criticalErrors: 1 }).status).toBe("failed");
+  });
+});
+
+describe("affectsOperationalHealth", () => {
+  test("ignores the known Vite development port collision", () => {
+    expect(affectsOperationalHealth({ type: "unhandled_rejection", message: "Port 50166 is already in use" })).toBe(false);
+  });
+
+  test("keeps production port failures and runtime errors operational", () => {
+    expect(affectsOperationalHealth({ type: "uncaught_exception", message: "Failed to start server. Is port 56874 in use?" })).toBe(true);
+    expect(affectsOperationalHealth({ type: "route_error", message: "GET /api/dashboard: database unavailable" })).toBe(true);
   });
 });

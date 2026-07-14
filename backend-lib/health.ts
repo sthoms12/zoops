@@ -40,6 +40,26 @@ export interface CompositeHealthInput {
   staleWorkflows: number;
 }
 
+export interface AppEventHealthSummary {
+  recentErrors: number;
+  criticalErrors: number;
+}
+
+export function affectsOperationalHealth(event: { type?: string | null; message?: string | null }): boolean {
+  return event.message?.trim() !== "Port 50166 is already in use";
+}
+
+export function getAppEventHealthSummary(): AppEventHealthSummary {
+  const events = db.prepare(
+    "SELECT type,message FROM app_events WHERE timestamp >= datetime('now','-24 hours')"
+  ).all() as Array<{ type: string; message: string | null }>;
+  const operationalEvents = events.filter(affectsOperationalHealth);
+  return {
+    recentErrors: operationalEvents.length,
+    criticalErrors: operationalEvents.filter(event => event.type === "uncaught_exception" || event.type === "unhandled_rejection").length,
+  };
+}
+
 export function deriveCompositeHealth(input: CompositeHealthInput): { status: HealthStatus; warnings: string[] } {
   const warnings: string[] = [];
   if (input.hostFailed) warnings.push("Host resource usage is critical");
@@ -168,8 +188,7 @@ export function runHealthCheck(): HealthSnapshot {
   const lastDiscovery = db.prepare("SELECT MAX(last_seen_at) value FROM discovered_items").get() as { value?: string } | null;
   const discoveryAge = lastDiscovery?.value ? Date.now() - new Date(lastDiscovery.value).getTime() : Infinity;
   const discoveryStale = discoveryAge > 15 * 60 * 1000;
-  const recentErrors = ((db.prepare("SELECT COUNT(*) c FROM app_events WHERE timestamp >= datetime('now','-24 hours')").get() as any)?.c ?? 0) as number;
-  const criticalErrors = ((db.prepare("SELECT COUNT(*) c FROM app_events WHERE timestamp >= datetime('now','-24 hours') AND type IN ('uncaught_exception','unhandled_rejection')").get() as any)?.c ?? 0) as number;
+  const { recentErrors, criticalErrors } = getAppEventHealthSummary();
 
   const composite = deriveCompositeHealth({
     hostFailed: (disk.usedPercent !== null && disk.usedPercent >= 90) || (mem.usedPercent !== null && mem.usedPercent >= 90),

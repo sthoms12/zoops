@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import config from "./zosite.json";
 import { db, initDb, generateId, now } from "./backend-lib/db";
 import { runDiscovery, persistDiscovery, detectServicesFromLogs, syncZoSitesToServices, syncSpaceRoutesFromSnapshot, syncServicesFromLogs } from "./backend-lib/discovery";
-import { runHealthCheck } from "./backend-lib/health";
+import { getAppEventHealthSummary, runHealthCheck } from "./backend-lib/health";
 import { seedIfEmpty } from "./backend-lib/seed";
 import { aiSyncPermission, automationFreshness, classifyAutomationSchedule, syncAutomationsFromSnapshot, syncAutomationsFromZo } from "./backend-lib/automations";
 import { readdirSync, existsSync } from "fs";
@@ -183,8 +183,7 @@ app.get("/api/dashboard", c => {
     .filter(automation => classifyAutomationSchedule({ active: Boolean(automation.active), next_run: automation.next_run }) === "overdue").length;
   const lastScanAt = (db.prepare("SELECT last_seen_at FROM discovered_items ORDER BY last_seen_at DESC LIMIT 1").get() as any)?.last_seen_at ?? null;
   const discoveryStale = !lastScanAt || Date.now() - new Date(lastScanAt).getTime() > 15 * 60 * 1000;
-  const recentErrors = ((db.prepare("SELECT COUNT(*) c FROM app_events WHERE timestamp >= datetime('now','-24 hours')").get() as any)?.c ?? 0) as number;
-  const criticalErrors = ((db.prepare("SELECT COUNT(*) c FROM app_events WHERE timestamp >= datetime('now','-24 hours') AND type IN ('uncaught_exception','unhandled_rejection')").get() as any)?.c ?? 0) as number;
+  const { recentErrors, criticalErrors } = getAppEventHealthSummary();
   const storedHealthDetails = latestHealth ? JSON.parse(latestHealth.details || "{}") : {};
   const currentHealthDetails = {
     ...storedHealthDetails,
