@@ -53,9 +53,9 @@ Then ask your Zo AI:
 
 | Page | What it does |
 |------|-------------|
-| **Command Center** | Stats, upcoming automations, and latest health snapshot |
+| **Command Center** | Exception-first attention queue, inventory, upcoming automations, and current composite health |
 | **Sites & Services** | Zo sites, zo.space pages, and published service surfaces |
-| **Services** | All registered services with live HTTP health checks |
+| **Services** | Registered services with live HTTP health checks, latency, failure streaks, and check history |
 | **Automations** | All your scheduled Zo agents — schedule, next run, delivery method |
 | **Schedule** | 14-day calendar view of upcoming automation runs |
 | **Discovery** | Auto-scanned workspace items (sites, DBs, skills, logs) |
@@ -63,7 +63,7 @@ Then ask your Zo AI:
 | **Log Viewer** | Live tail of any `/dev/shm/*.log` service log, with severity coloring |
 | **DB Explorer** | Browse and query any SQLite database discovered in your workspace |
 | **Skills & Personas** | Catalog of workspace skills and personas |
-| **Health** | System check (disk, memory, load, versions) |
+| **Health** | Composite host, service, automation, discovery, and application health |
 | **Settings** | Persistent key/value config |
 
 ---
@@ -73,7 +73,7 @@ Then ask your Zo AI:
 - **Runtime**: Bun + Hono
 - **Frontend**: React + Vite + Tailwind v4 + shadcn/ui
 - **Database**: SQLite (local, zero config)
-- **No external services** — reads your Zo filesystem directly
+- **Local-first** — normal operation reads your Zo filesystem directly; optional AI automation sync is disabled by default
 
 ---
 
@@ -83,13 +83,31 @@ Then ask your Zo AI:
 |---------|-------------|
 | `bun run dev` | Dev server (port 50165, Vite HMR on 50166) |
 | `bun run build` | Production build into `dist/` |
+| `bun run test` | Unit test suite |
+| `bun run typecheck` | TypeScript validation without emitting files |
+| `bun run check` | Tests, typecheck, and production build |
+| `bun run smoke` | Read-only API and SPA route smoke test against a running ZoOps instance |
 | `bun run prod` | Build + serve production |
 
 ---
 
 ## Data
 
-All state lives in `data/zoops.db` (SQLite, gitignored). Each install gets a fresh database. On first boot, ZoOps scans your workspace and seeds automations from `data/automations-snapshot.json`, which is a real Zo automation snapshot, not example data. The Automations page `Refresh` button reloads that local snapshot quickly and does not call AI. Until Zo exposes a stable service-side automations API, newly created Zo automations need the snapshot/cache updated before ZoOps can display them.
+All state lives in `data/zoops.db` (SQLite, gitignored). Each install gets a fresh database. On first boot, ZoOps scans your workspace and loads automations from `data/automations-snapshot.json`, which is a real Zo automation snapshot, not example data. **Reload snapshot** reads that file locally and never calls AI.
+
+Zo Space discovery reads the authenticated route inventory directly from Zo's route API using the runtime identity token. ZoOps stores only path, route type, visibility, and capture time in a local last-known-good cache; route source code and credentials are never cached. Page routes and public-facing HTML API routes appear as site surfaces, while `/api/*`, internal probes, `robots.txt`, and `sitemap.xml` do not. Every Space link is stored as an absolute URL. Private pages remain visible but are excluded from anonymous health checks.
+
+Optional **Sync with AI** is disabled by default. To use it, enable AI calls in Settings and confirm each individual sync from the Automations page. Every AI sync may consume AI usage. ZoOps never schedules AI synchronization in the background. If an AI sync fails or returns a partial list, ZoOps keeps the existing cache rather than deleting unmatched records.
+
+Automation rows are reconciled against the latest authoritative local snapshot, while user notes are preserved. Schedule status distinguishes upcoming, overdue, inactive, and unknown records instead of treating every timestamp as upcoming.
+
+Service monitoring is observational. Every five minutes ZoOps checks eligible public HTTP endpoints and records response time, HTTP status, last success, consecutive failures, and recent check history. Private Zo services, private Space routes, local-only ports, and non-HTTP records remain visible inventory but are excluded from automatic checks and unchecked-warning totals. ZoOps intentionally does not kill processes or restart services; process control belongs to Zo's managed hosting layer.
+
+Automation freshness is separate from schedule status. When the automation source is stale, ZoOps shows one snapshot-freshness warning and treats past cached `next_run` values as informational rather than reporting each as an operational failure. Zo currently exposes no direct non-AI automation inventory endpoint to ZoOps, so current schedules require an explicitly confirmed AI sync until such an endpoint is available.
+
+The settings API never returns stored reporting tokens to the browser. ZoOps still has no application-level authentication, so private service gating remains mandatory.
+
+Before a release, run `bun run check`, start a production instance, then run `bun run smoke`. The smoke test is read-only and can target another base URL with `ZOOPS_BASE_URL`.
 
 ---
 

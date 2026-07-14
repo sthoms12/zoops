@@ -59,6 +59,28 @@ export function initDb() {
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   )`);
+  for (const migration of [
+    "ALTER TABLE services ADD COLUMN last_health_checked_at TEXT",
+    "ALTER TABLE services ADD COLUMN response_ms INTEGER",
+    "ALTER TABLE services ADD COLUMN http_status INTEGER",
+    "ALTER TABLE services ADD COLUMN consecutive_failures INTEGER DEFAULT 0",
+    "ALTER TABLE services ADD COLUMN last_success_at TEXT",
+    "ALTER TABLE services ADD COLUMN last_error TEXT",
+  ]) {
+    try { db.run(migration); } catch {}
+  }
+
+  db.run(`CREATE TABLE IF NOT EXISTS service_check_history (
+    id TEXT PRIMARY KEY,
+    service_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    response_ms INTEGER,
+    http_status INTEGER,
+    error TEXT,
+    checked_at TEXT NOT NULL,
+    FOREIGN KEY(service_id) REFERENCES services(id) ON DELETE CASCADE
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_service_check_history_service_time ON service_check_history(service_id, checked_at DESC)");
 
   db.run(`CREATE TABLE IF NOT EXISTS skills_personas (
     id TEXT PRIMARY KEY,
@@ -152,6 +174,18 @@ export function initDb() {
 
   // Migration: add user_notes to existing databases
   try { db.run("ALTER TABLE zo_automations ADD COLUMN user_notes TEXT"); } catch {}
+
+  db.run(`CREATE TABLE IF NOT EXISTS automation_sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    source TEXT,
+    source_updated_at TEXT,
+    last_attempt_at TEXT,
+    last_success_at TEXT,
+    last_error TEXT,
+    record_count INTEGER DEFAULT 0,
+    complete INTEGER DEFAULT 0,
+    updated_at TEXT DEFAULT (datetime('now'))
+  )`);
 
   db.run(`CREATE TABLE IF NOT EXISTS scan_deltas (
     id TEXT PRIMARY KEY,

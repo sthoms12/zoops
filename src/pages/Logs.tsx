@@ -127,7 +127,7 @@ export default function LogsPage() {
             className="w-full px-2 py-1 text-xs bg-secondary border border-border rounded focus:outline-none focus:ring-1 focus:ring-primary text-foreground placeholder:text-muted-foreground pr-6"
           />
           {filter && (
-            <button onClick={() => setFilter("")} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+            <button onClick={() => setFilter("")} aria-label="Clear log filter" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
               <X size={10} />
             </button>
           )}

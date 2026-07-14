@@ -33,5 +33,7 @@ export function getSpaceBaseUrl(): string {
   // Derive from ZO_BASE_URL: https://handle.zo.computer → https://handle.zo.space
   const zoBase = process.env.ZO_BASE_URL || "";
   if (zoBase.includes(".zo.computer")) return zoBase.replace(".zo.computer", ".zo.space");
+  const zoUser = process.env.ZO_USER || "";
+  if (/^[a-z0-9-]+$/i.test(zoUser)) return `https://${zoUser}.zo.space`;
   return "";
 }

@@ -53,6 +53,8 @@ function SiteCard({ svc, onCheck, checking }: { svc: Service; onCheck: (id: stri
   const url = svc.endpoint || null;
   const publishLabel = getPublishLabel(svc.notes);
   const hasPublishConfig = svc.type === "zo-site" && !!publishLabel;
+  const isPrivateSpaceRoute = svc.type === "space-page" && svc.notes?.includes(" · private");
+  const isPublicSpaceRoute = svc.type === "space-page" && svc.notes?.includes(" · public");
 
   return (
     <div className="rounded-lg border border-border bg-card overflow-hidden hover:border-primary/30 transition-colors">
@@ -62,8 +64,8 @@ function SiteCard({ svc, onCheck, checking }: { svc: Service; onCheck: (id: stri
           <span className="text-[10px] text-muted-foreground">{TYPE_LABELS[svc.type] || svc.type}</span>
         </div>
         {svc.type === "space-page" ? (
-          <span className={cn("absolute top-2 right-2 text-[10px] px-1.5 py-0.5 rounded border", svc.notes === "public" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : "bg-muted border-border text-muted-foreground")}>
-            {svc.notes === "public" ? "Public" : "Private"}
+          <span className={cn("absolute top-2 right-2 text-[10px] px-1.5 py-0.5 rounded border", isPublicSpaceRoute ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : "bg-muted border-border text-muted-foreground")}>
+            {isPublicSpaceRoute ? "Public" : "Private"}
           </span>
         ) : url ? (
           <div className={cn("absolute top-2 right-2 rounded-full p-1 border", STATUS_COLORS[svc.status] || STATUS_COLORS.unknown)}>
@@ -105,10 +107,11 @@ function SiteCard({ svc, onCheck, checking }: { svc: Service; onCheck: (id: stri
           )}
           <button
             onClick={() => onCheck(svc.id)}
-            disabled={checking}
+            disabled={checking || isPrivateSpaceRoute}
+            title={isPrivateSpaceRoute ? "Private Space routes cannot be checked anonymously" : undefined}
             className="flex-1 flex items-center justify-center gap-1 text-xs px-2 py-1.5 rounded border border-border hover:bg-secondary transition-colors disabled:opacity-50"
           >
-            <RefreshCw size={11} className={checking ? "animate-spin" : ""} /> {checking ? "Checking" : "Check"}
+            <RefreshCw size={11} className={checking ? "animate-spin" : ""} /> {checking ? "Checking" : isPrivateSpaceRoute ? "Private" : "Check"}
           </button>
         </div>
       </div>
@@ -161,6 +164,12 @@ export default function SitesPage() {
     try {
       const res = await fetch("/api/sites/sync", { method: "POST" });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Sync failed");
+      if (data.space?.source === "unavailable") {
+        toast.error(data.space.error || "Space route inventory unavailable");
+      } else if (data.space?.source === "cache") {
+        toast.warning(`Space routes loaded from cache${data.space.error ? `: ${data.space.error}` : ""}`);
+      }
       if (data.added?.length > 0) {
         toast.success(`Found ${data.added.length} new site${data.added.length > 1 ? "s" : ""}: ${data.added.join(", ")}`);
       } else {

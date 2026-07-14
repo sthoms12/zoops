@@ -5,9 +5,12 @@ import { db, initDb, generateId, now } from "./backend-lib/db";
 import { runDiscovery, persistDiscovery, detectServicesFromLogs, syncZoSitesToServices, syncSpaceRoutesFromSnapshot, syncServicesFromLogs } from "./backend-lib/discovery";
 import { runHealthCheck } from "./backend-lib/health";
 import { seedIfEmpty } from "./backend-lib/seed";
-import { syncAutomationsFromSnapshot, syncAutomationsFromZo } from "./backend-lib/automations";
+import { aiSyncPermission, automationFreshness, classifyAutomationSchedule, syncAutomationsFromSnapshot, syncAutomationsFromZo } from "./backend-lib/automations";
 import { readdirSync, existsSync } from "fs";
-import { getRuntimePort } from "./backend-lib/settings";
+import { getRuntimePort, getSetting } from "./backend-lib/settings";
+import { validateAutomationNotes, validateFrontendError, validateRegistryInput, validateServiceInput, validateSettingsInput } from "./backend-lib/validation";
+import { buildDashboardSummary } from "./backend-lib/dashboard";
+import { checkPublicHttpServices, checkService } from "./backend-lib/service-monitoring";
 
 type Mode = "development" | "production";
 const mode: Mode = process.env.NODE_ENV === "production" ? "production" : "development";
@@ -99,7 +102,7 @@ initDb();
 seedIfEmpty();
 
 // Defer startup scan so the server accepts requests immediately
-setTimeout(() => {
+setTimeout(async () => {
   try {
     const items = runDiscovery();
     persistDiscovery(items);
@@ -107,7 +110,7 @@ setTimeout(() => {
     const siteSync = syncZoSitesToServices();
     if (siteSync.added.length > 0) console.log(`ZoOps: auto-synced new Zo Sites: ${siteSync.added.join(", ")}`);
     if (siteSync.removed > 0) console.log(`ZoOps: removed ${siteSync.removed} stale Zo Site(s)`);
-    const spaceSync = syncSpaceRoutesFromSnapshot();
+    const spaceSync = await syncSpaceRoutesFromSnapshot();
     if (spaceSync.added.length > 0) console.log(`ZoOps: synced space routes: ${spaceSync.added.join(", ")}`);
     if (spaceSync.removed > 0) console.log(`ZoOps: removed ${spaceSync.removed} stale space route(s)`);
     const logSync = syncServicesFromLogs();
@@ -134,26 +137,25 @@ setTimeout(() => {
   }
 }, 0);
 
-// Sync automations from Zo API every 30 minutes so the list stays current
-// without requiring manual refresh.
-setInterval(() => queueAutomationSync(), 30 * 60 * 1000);
-
 // Re-scan every 5 minutes so new/removed services and discovered items appear automatically.
-setInterval(() => {
+setInterval(async () => {
   try {
     const items = runDiscovery();
     persistDiscovery(items);
     syncZoSitesToServices();
-    syncSpaceRoutesFromSnapshot();
+    await syncSpaceRoutesFromSnapshot();
     syncServicesFromLogs();
   } catch (e) {
     console.error("Background scan error:", e);
   }
 }, 5 * 60 * 1000);
 
-// Generate health snapshot every 5 minutes so the health page stays current.
-setInterval(() => {
-  try { runHealthCheck(); } catch (e) { console.error("Background health error:", e); }
+// Check eligible public HTTP surfaces before generating the composite snapshot.
+setInterval(async () => {
+  try {
+    await checkPublicHttpServices();
+    runHealthCheck();
+  } catch (e) { console.error("Background health error:", e); }
 }, 5 * 60 * 1000);
 
 const app = new Hono();
@@ -170,7 +172,39 @@ app.get("/api/dashboard", c => {
   const latestHealth = db.prepare("SELECT * FROM health_snapshots ORDER BY timestamp DESC LIMIT 1").get() as any;
   const discoveredCount = (db.prepare("SELECT COUNT(*) as c FROM discovered_items").get() as { c: number })?.c ?? 0;
   const automationsCount = (db.prepare("SELECT COUNT(*) as c FROM zo_automations WHERE active=1").get() as { c: number })?.c ?? 0;
-  const recentAutomations = db.prepare("SELECT id, title, next_run, active, schedule_summary FROM zo_automations ORDER BY next_run ASC LIMIT 6").all() as any[];
+  const recentAutomations = (db.prepare("SELECT id, title, next_run, active, schedule_summary FROM zo_automations WHERE active=1 AND next_run IS NOT NULL ORDER BY next_run ASC").all() as any[])
+    .map(a => ({ ...a, schedule_state: classifyAutomationSchedule({ active: Boolean(a.active), next_run: a.next_run }) }))
+    .filter(a => a.schedule_state === "upcoming")
+    .slice(0, 6);
+  const automationSync = db.prepare("SELECT * FROM automation_sync_state WHERE id=1").get() as any;
+  const automationFreshnessState = automationFreshness(automationSync?.source_updated_at ?? null);
+  const services = db.prepare("SELECT id,name,type,status,endpoint,port,notes,last_health_checked_at FROM services ORDER BY name").all() as any[];
+  const overdueAutomations = (db.prepare("SELECT active,next_run FROM zo_automations WHERE active=1").all() as any[])
+    .filter(automation => classifyAutomationSchedule({ active: Boolean(automation.active), next_run: automation.next_run }) === "overdue").length;
+  const lastScanAt = (db.prepare("SELECT last_seen_at FROM discovered_items ORDER BY last_seen_at DESC LIMIT 1").get() as any)?.last_seen_at ?? null;
+  const discoveryStale = !lastScanAt || Date.now() - new Date(lastScanAt).getTime() > 15 * 60 * 1000;
+  const recentErrors = ((db.prepare("SELECT COUNT(*) c FROM app_events WHERE timestamp >= datetime('now','-24 hours')").get() as any)?.c ?? 0) as number;
+  const criticalErrors = ((db.prepare("SELECT COUNT(*) c FROM app_events WHERE timestamp >= datetime('now','-24 hours') AND type IN ('uncaught_exception','unhandled_rejection')").get() as any)?.c ?? 0) as number;
+  const storedHealthDetails = latestHealth ? JSON.parse(latestHealth.details || "{}") : {};
+  const currentHealthDetails = {
+    ...storedHealthDetails,
+    recentErrors,
+    components: {
+      ...(storedHealthDetails.components ?? {}),
+      discovery: discoveryStale ? "warning" : "healthy",
+      automations: automationFreshnessState === "fresh" ? "healthy" : "warning",
+      application: criticalErrors > 0 ? "failed" : recentErrors > 0 ? "warning" : "healthy",
+    },
+  };
+  const dashboardSummary = buildDashboardSummary({ services, overdueAutomations, automationFreshness: automationFreshnessState, healthDetails: currentHealthDetails, hasHealthSnapshot: Boolean(latestHealth) });
+  const currentComponents = {
+    host: storedHealthDetails.components?.host ?? latestHealth?.overall_status ?? "unknown",
+    services: dashboardSummary.inventory.failed > 0 ? "failed" : dashboardSummary.inventory.unchecked > 0 ? "warning" : "healthy",
+    automations: automationFreshnessState === "fresh" ? "healthy" : "warning",
+    discovery: discoveryStale ? "warning" : "healthy",
+    application: criticalErrors > 0 ? "failed" : recentErrors > 0 ? "warning" : "healthy",
+  };
+  const overallStatus = dashboardSummary.attention.some(item => item.severity === "critical") ? "failed" : dashboardSummary.attention.length > 0 ? "warning" : "healthy";
 
   return c.json({
     stats: {
@@ -178,10 +212,19 @@ app.get("/api/dashboard", c => {
       liveSites,
       discoveredCount,
     },
-    healthWarnings: [],
+    healthWarnings: latestHealth ? (JSON.parse(latestHealth.details || "{}").warnings ?? []) : [],
+    attention: dashboardSummary.attention,
+    inventory: dashboardSummary.inventory,
+    automationStats: { active: automationsCount, overdue: automationFreshnessState === "fresh" ? overdueAutomations : 0, cachedOverdue: overdueAutomations, upcoming: recentAutomations.length },
+    components: currentComponents,
+    overallStatus,
     recentAutomations,
+    automationSync: automationSync ? {
+      ...automationSync,
+      freshness: automationFreshnessState,
+    } : null,
     latestHealth,
-    lastScanAt: (db.prepare("SELECT last_seen_at FROM discovered_items ORDER BY last_seen_at DESC LIMIT 1").get() as any)?.last_seen_at ?? null,
+    lastScanAt,
   });
 });
 
@@ -227,16 +270,21 @@ app.post("/api/discovery/scan", async c => {
 });
 
 // ── SITES SYNC ───────────────────────────────────────────────────
-app.post("/api/sites/sync", c => {
+app.post("/api/sites/sync", async c => {
   try {
     const result = syncZoSitesToServices();
-    const spaceResult = syncSpaceRoutesFromSnapshot();
+    const spaceResult = await syncSpaceRoutesFromSnapshot();
     const logResult = syncServicesFromLogs();
     return c.json({
       ok: true,
       added: [...result.added, ...spaceResult.added, ...logResult.added],
       removed: (result.removed ?? 0) + (spaceResult.removed ?? 0) + logResult.removed,
       total: result.total + spaceResult.total,
+      space: {
+        source: spaceResult.source,
+        sourceUpdatedAt: spaceResult.sourceUpdatedAt,
+        error: spaceResult.error ?? null,
+      },
     });
   } catch (e: any) {
     return c.json({ error: e.message }, 500);
@@ -246,26 +294,43 @@ app.post("/api/sites/sync", c => {
 // ── SERVICES ─────────────────────────────────────────────────────
 app.get("/api/services", c => c.json(db.prepare("SELECT * FROM services ORDER BY name").all()));
 
+app.get("/api/services/:id/history", c => {
+  const service = db.prepare("SELECT id FROM services WHERE id=?").get(c.req.param("id"));
+  if (!service) return c.json({ error: "Not found" }, 404);
+  const limit = Math.min(Math.max(parseInt(c.req.query("limit") ?? "20") || 20, 1), 100);
+  return c.json(db.prepare("SELECT * FROM service_check_history WHERE service_id=? ORDER BY checked_at DESC LIMIT ?").all(c.req.param("id"), limit));
+});
+
 app.post("/api/services", async c => {
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
+  const validation = validateServiceInput(body);
+  if (!validation.ok) return c.json({ error: "validation_failed", fields: validation.fields }, 400);
+  const value = validation.value;
   const svc = { id: generateId(), ...body, created_at: now(), updated_at: now(), last_checked_at: now() };
   db.prepare(`INSERT INTO services (id,name,path,type,status,endpoint,port,last_checked_at,notes,is_auto_detected,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(svc.id, svc.name, svc.path || null, svc.type || "unknown",
-    svc.status || "unknown", svc.endpoint || null, svc.port || null, svc.last_checked_at,
-    svc.notes || null, 0, svc.created_at, svc.updated_at);
-  return c.json(svc, 201);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(svc.id, value.name, value.path, value.type,
+    value.status, value.endpoint, value.port, svc.last_checked_at, value.notes, 0, svc.created_at, svc.updated_at);
+  return c.json({ id: svc.id, ...value, created_at: svc.created_at, updated_at: svc.updated_at }, 201);
 });
 
 app.put("/api/services/:id", async c => {
   const id = c.req.param("id");
-  const body = await c.req.json();
+  const existing = db.prepare("SELECT is_auto_detected FROM services WHERE id=?").get(id) as any;
+  if (!existing) return c.json({ error: "Not found" }, 404);
+  if (existing.is_auto_detected) return c.json({ error: "auto_detected_read_only" }, 409);
+  const body = await c.req.json().catch(() => null);
+  const validation = validateServiceInput(body);
+  if (!validation.ok) return c.json({ error: "validation_failed", fields: validation.fields }, 400);
+  const value = validation.value;
   db.prepare(`UPDATE services SET name=?,path=?,type=?,status=?,endpoint=?,port=?,notes=?,updated_at=? WHERE id=?`)
-    .run(body.name, body.path || null, body.type || "unknown", body.status || "unknown",
-      body.endpoint || null, body.port || null, body.notes || null, now(), id);
-  return c.json({ id, ...body });
+    .run(value.name, value.path, value.type, value.status, value.endpoint, value.port, value.notes, now(), id);
+  return c.json({ id, ...value });
 });
 
 app.delete("/api/services/:id", c => {
+  const service = db.prepare("SELECT is_auto_detected FROM services WHERE id=?").get(c.req.param("id")) as any;
+  if (!service) return c.json({ error: "Not found" }, 404);
+  if (service.is_auto_detected) return c.json({ error: "auto_detected_read_only" }, 409);
   db.prepare("DELETE FROM services WHERE id=?").run(c.req.param("id"));
   return c.json({ ok: true });
 });
@@ -275,58 +340,37 @@ app.post("/api/services/:id/check", async c => {
   const svc = db.prepare("SELECT * FROM services WHERE id=?").get(id) as any;
   if (!svc) return c.json({ error: "Not found" }, 404);
 
-  let status = "unknown";
-  let note = "";
-  if (svc.endpoint) {
-    try {
-      const res = await fetch(svc.endpoint, { signal: AbortSignal.timeout(5000) });
-      status = res.ok ? "healthy" : "warning";
-      note = `HTTP ${res.status}`;
-    } catch (e: any) {
-      status = "failed";
-      note = e.message;
-    }
-  } else if (svc.port) {
-    try {
-      const res = await fetch(`http://localhost:${svc.port}`, { signal: AbortSignal.timeout(3000) });
-      status = res.ok ? "healthy" : "warning";
-      note = `localhost:${svc.port} → HTTP ${res.status}`;
-    } catch {
-      status = "failed";
-      note = `localhost:${svc.port} unreachable`;
-    }
-  } else {
-    note = "No endpoint or port configured";
-  }
-
-  db.prepare("UPDATE services SET status=?,last_checked_at=?,notes=?,updated_at=? WHERE id=?")
-    .run(status, now(), note, now(), id);
-  return c.json({ id, status, note, checked_at: now() });
+  return c.json(await checkService(svc));
 });
 
 app.post("/api/services/:id/restart", async c => {
   const id = c.req.param("id");
   const svc = db.prepare("SELECT * FROM services WHERE id=?").get(id) as any;
   if (!svc) return c.json({ error: "Not found" }, 404);
-  if (!svc.port) return c.json({ error: "No port configured — cannot restart" }, 400);
-  try {
-    Bun.spawnSync(["sh", "-c", `kill $(lsof -ti :${Number(svc.port)} 2>/dev/null) 2>/dev/null; true`]);
-    db.prepare("UPDATE services SET status='unknown', notes='Restarting…', updated_at=? WHERE id=?").run(now(), id);
-    return c.json({ ok: true, port: svc.port });
-  } catch (e: any) {
-    return c.json({ error: e.message }, 500);
-  }
+  return c.json({
+    error: "service_control_unavailable",
+    message: "ZoOps will not terminate processes by port. Manage this service through Zo Hosting.",
+  }, 501);
 });
 
 // ── AUTOMATIONS (Zo Agents) ─────────────────────────────────────
 app.get("/api/automations", c => {
   const automations = db.prepare("SELECT * FROM zo_automations ORDER BY next_run ASC").all() as any[];
-  return c.json(automations);
+  return c.json(automations.map(a => ({
+    ...a,
+    schedule_state: classifyAutomationSchedule({ active: Boolean(a.active), next_run: a.next_run }),
+  })));
+});
+
+app.get("/api/automations/meta", c => {
+  const state = db.prepare("SELECT * FROM automation_sync_state WHERE id=1").get() as any;
+  if (!state) return c.json({ source: null, freshness: "unknown", record_count: 0 });
+  return c.json({ ...state, freshness: automationFreshness(state.source_updated_at) });
 });
 
 app.get("/api/automations/status", c => {
   const count = (db.prepare("SELECT COUNT(*) as c FROM zo_automations").get() as { c: number } | null)?.c ?? 0;
-  return c.json({ ...automationSyncState, count });
+  return c.json({ ...automationSyncState, count, aiCallsEnabled: getSetting("aiCallsEnabled", "false") === "true" });
 });
 
 app.post("/api/automations/refresh", async c => {
@@ -346,6 +390,14 @@ app.post("/api/automations/refresh", async c => {
 });
 
 app.post("/api/automations/deep-refresh", async c => {
+  const body = await c.req.json().catch(() => null) as { confirm_usage?: unknown } | null;
+  const permission = aiSyncPermission(getSetting("aiCallsEnabled", "false") === "true", body?.confirm_usage === true);
+  if (permission === "disabled") {
+    return c.json({ error: "ai_calls_disabled", message: "Enable AI calls in Settings before starting an AI sync." }, 403);
+  }
+  if (permission === "confirmation_required") {
+    return c.json({ error: "confirmation_required", message: "Confirm that this sync may consume AI usage." }, 400);
+  }
   return c.json({ ok: true, started: queueAutomationSync() });
 });
 
@@ -370,8 +422,12 @@ app.get("/api/automations/:id/history", c => {
 // Update user_notes for an automation
 app.patch("/api/automations/:id", async c => {
   const id = c.req.param("id");
-  const body = await c.req.json();
-  db.prepare("UPDATE zo_automations SET user_notes=? WHERE id=?").run(body.user_notes ?? null, id);
+  const existing = db.prepare("SELECT id FROM zo_automations WHERE id=?").get(id);
+  if (!existing) return c.json({ error: "Not found" }, 404);
+  const body = await c.req.json().catch(() => null);
+  const validation = validateAutomationNotes(body);
+  if (!validation.ok) return c.json({ error: "validation_failed", fields: validation.fields }, 400);
+  db.prepare("UPDATE zo_automations SET user_notes=? WHERE id=?").run(validation.value, id);
   const updated = db.prepare("SELECT * FROM zo_automations WHERE id=?").get(id);
   return c.json(updated);
 });
@@ -391,25 +447,37 @@ app.post("/api/automations/:id/run", async c => {
 app.get("/api/skills-personas", c => c.json(db.prepare("SELECT * FROM skills_personas ORDER BY type, name").all()));
 
 app.post("/api/skills-personas", async c => {
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
+  const validation = validateRegistryInput(body);
+  if (!validation.ok) return c.json({ error: "validation_failed", fields: validation.fields }, 400);
+  const value = validation.value;
   const id = generateId();
   db.prepare(`INSERT INTO skills_personas (id,type,name,path,purpose,notes,related_workflow,last_reviewed_at,is_auto_detected,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,0,?,?)`).run(
-    id, body.type, body.name, body.path || null, body.purpose || null,
-    body.notes || null, body.related_workflow || null, body.last_reviewed_at || null, now(), now());
-  return c.json({ id, ...body }, 201);
+    id, value.type, value.name, value.path, value.purpose,
+    value.notes, value.related_workflow, value.last_reviewed_at, now(), now());
+  return c.json({ id, ...value }, 201);
 });
 
 app.put("/api/skills-personas/:id", async c => {
   const id = c.req.param("id");
-  const body = await c.req.json();
+  const existing = db.prepare("SELECT is_auto_detected FROM skills_personas WHERE id=?").get(id) as any;
+  if (!existing) return c.json({ error: "Not found" }, 404);
+  if (existing.is_auto_detected) return c.json({ error: "auto_detected_read_only" }, 409);
+  const body = await c.req.json().catch(() => null);
+  const validation = validateRegistryInput(body);
+  if (!validation.ok) return c.json({ error: "validation_failed", fields: validation.fields }, 400);
+  const value = validation.value;
   db.prepare(`UPDATE skills_personas SET type=?,name=?,path=?,purpose=?,notes=?,related_workflow=?,last_reviewed_at=?,updated_at=? WHERE id=?`)
-    .run(body.type, body.name, body.path || null, body.purpose || null, body.notes || null,
-      body.related_workflow || null, body.last_reviewed_at || null, now(), id);
-  return c.json({ id, ...body });
+    .run(value.type, value.name, value.path, value.purpose, value.notes,
+      value.related_workflow, value.last_reviewed_at, now(), id);
+  return c.json({ id, ...value });
 });
 
 app.delete("/api/skills-personas/:id", c => {
+  const existing = db.prepare("SELECT is_auto_detected FROM skills_personas WHERE id=?").get(c.req.param("id")) as any;
+  if (!existing) return c.json({ error: "Not found" }, 404);
+  if (existing.is_auto_detected) return c.json({ error: "auto_detected_read_only" }, 409);
   db.prepare("DELETE FROM skills_personas WHERE id=?").run(c.req.param("id"));
   return c.json({ ok: true });
 });
@@ -436,14 +504,18 @@ app.get("/api/health/history", c => {
 app.get("/api/settings", c => {
   const rows = db.prepare("SELECT key,value FROM settings").all() as any[];
   const settings: Record<string, string> = {};
-  for (const r of rows) settings[r.key] = r.value;
+  for (const r of rows) {
+    if (r.key !== "externalReportingToken") settings[r.key] = r.value;
+  }
   return c.json(settings);
 });
 
 app.put("/api/settings", async c => {
-  const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
+  const validation = validateSettingsInput(body);
+  if (!validation.ok) return c.json({ error: "validation_failed", fields: validation.fields }, 400);
   const upsert = db.prepare("INSERT OR REPLACE INTO settings (key,value,updated_at) VALUES (?,?,?)");
-  for (const [k, v] of Object.entries(body)) {
+  for (const [k, v] of Object.entries(validation.value)) {
     upsert.run(k, String(v), now());
   }
   return c.json({ ok: true });
@@ -452,8 +524,10 @@ app.put("/api/settings", async c => {
 // ── APP EVENTS ───────────────────────────────────────────────────
 app.post("/api/errors", async c => {
   try {
-    const body = await c.req.json();
-    persistEvent(body.type || "frontend_error", "frontend", body.message || "unknown", body.stack);
+    const validation = validateFrontendError(await c.req.json());
+    if (validation.ok) {
+      persistEvent(validation.value.type, "frontend", validation.value.message, validation.value.stack ?? undefined);
+    }
     return c.json({ ok: true });
   } catch {
     return c.json({ ok: true }); // Never 500 the error reporter

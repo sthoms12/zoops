@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clock, Calendar, Mail, CheckCircle, PauseCircle, Pencil, Check, X, ChevronRight, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { fmtRelative } from "@/lib/utils";
+import { cn, fmtRelative } from "@/lib/utils";
 
 interface Automation {
   id: string;
@@ -12,6 +12,16 @@ interface Automation {
   next_run: string | null;
   active: number;
   user_notes: string | null;
+  schedule_state: "upcoming" | "overdue" | "inactive" | "unknown";
+}
+
+interface AutomationMeta {
+  source: string | null;
+  source_updated_at?: string | null;
+  last_success_at?: string | null;
+  last_error?: string | null;
+  record_count: number;
+  freshness: "fresh" | "stale" | "unknown";
 }
 
 function parseSchedule(rrule: string | null): string {
@@ -81,9 +91,9 @@ function AutomationCard({ automation, onSaveNotes }: { automation: Automation; o
             {parseSchedule(automation.schedule_summary)}
           </span>
           {automation.next_run && (
-            <span className="flex items-center gap-1">
+            <span className={cn("flex items-center gap-1", automation.schedule_state === "overdue" && "text-yellow-400")}>
               <Clock className="w-3 h-3" />
-              Next: {fmtRelative(automation.next_run)}
+              {automation.schedule_state === "overdue" ? "Overdue" : "Next"}: {fmtRelative(automation.next_run)}
             </span>
           )}
           {automation.delivery_method && (
@@ -127,6 +137,7 @@ function AutomationCard({ automation, onSaveNotes }: { automation: Automation; o
             )}
             <button
               onClick={() => { setDraft(automation.user_notes ?? ""); setEditing(true); }}
+              aria-label={`Edit description for ${automation.title}`}
               className="shrink-0 p-1 rounded text-zinc-600 hover:text-muted-foreground hover:bg-white/5 transition-colors opacity-0 group-hover/notes:opacity-100"
               title="Edit description"
             >
@@ -143,13 +154,19 @@ export default function AutomationsPage() {
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const [confirmingAi, setConfirmingAi] = useState(false);
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [meta, setMeta] = useState<AutomationMeta | null>(null);
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
     try {
-      const res = await fetch("/api/automations");
+      const [res, metaRes, statusRes] = await Promise.all([fetch("/api/automations"), fetch("/api/automations/meta"), fetch("/api/automations/status")]);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setAutomations(await res.json());
+      if (metaRes.ok) setMeta(await metaRes.json());
+      if (statusRes.ok) setAiEnabled((await statusRes.json()).aiCallsEnabled === true);
     } catch (e: any) {
       toast.error(`Failed to load automations: ${e.message}`);
     } finally {
@@ -174,12 +191,33 @@ export default function AutomationsPage() {
     }
   }
 
-  async function refresh() {
-    setRefreshing(true);
+  async function reloadSnapshot() {
+    setReloading(true);
     try {
-      const res = await fetch("/api/automations/deep-refresh", { method: "POST" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const res = await fetch("/api/automations/refresh", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+      await load(true);
+      toast.success(`Reloaded ${data.count ?? 0} automations from the local snapshot`);
+    } catch (e: any) {
+      toast.error(`Failed to reload snapshot: ${e.message}`);
+    } finally {
+      setReloading(false);
+    }
+  }
+
+  async function refreshWithAi() {
+    setRefreshing(true);
+    setConfirmingAi(false);
+    try {
+      const res = await fetch("/api/automations/deep-refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_usage: true }),
+      });
+      const responseData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(responseData.message || responseData.error || `HTTP ${res.status}`);
+      const data = responseData;
       if (!data.started) {
         toast.message("Automation sync is already running");
       }
@@ -236,15 +274,38 @@ export default function AutomationsPage() {
           <p className="text-sm text-muted-foreground mt-0.5">
             {loading ? "Loading…" : `${automations.length} scheduled agents · ${active.length} active`}
           </p>
+          {meta && (
+            <p className={cn("text-xs mt-1", meta.freshness === "stale" ? "text-yellow-400" : "text-muted-foreground")}>
+              {meta.source === "ai" ? "AI sync" : meta.source === "snapshot" ? "Local snapshot" : "Unknown source"}
+              {meta.source_updated_at ? ` · source updated ${fmtRelative(meta.source_updated_at)}` : ""}
+              {` · ${meta.freshness}`}
+            </p>
+          )}
         </div>
-        <button
-          onClick={refresh}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border border-border bg-card hover:bg-secondary text-muted-foreground hover:text-foreground disabled:opacity-50"
-        >
-          <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={reloadSnapshot} disabled={reloading || refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border border-border bg-card hover:bg-secondary text-muted-foreground hover:text-foreground disabled:opacity-50">
+            <RefreshCw size={14} className={reloading ? "animate-spin" : ""} />
+            Reload snapshot
+          </button>
+          {aiEnabled ? confirmingAi ? (
+            <div className="flex items-center gap-1.5">
+              <button onClick={refreshWithAi} disabled={refreshing}
+                className="px-3 py-1.5 text-sm rounded-md bg-yellow-500/15 border border-yellow-500/30 text-yellow-400 hover:bg-yellow-500/20 disabled:opacity-50">
+                Confirm AI usage
+              </button>
+              <button onClick={() => setConfirmingAi(false)} className="px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground">Cancel</button>
+            </div>
+          ) : (
+            <button onClick={() => setConfirmingAi(true)} disabled={refreshing || reloading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md border border-border bg-card hover:bg-secondary text-muted-foreground hover:text-foreground disabled:opacity-50">
+              <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
+              {refreshing ? "AI sync running" : "Sync with AI"}
+            </button>
+          ) : (
+            <Link to="/settings" className="text-xs text-muted-foreground hover:text-foreground">AI sync off</Link>
+          )}
+        </div>
       </div>
 
       {loading ? (
@@ -259,7 +320,7 @@ export default function AutomationsPage() {
         </div>
       ) : (
         <div className="space-y-2">
-          {[...active, ...paused].map(a => (
+          {[...active.filter(a => a.schedule_state === "upcoming"), ...active.filter(a => a.schedule_state === "overdue"), ...active.filter(a => a.schedule_state === "unknown"), ...paused].map(a => (
             <AutomationCard key={a.id} automation={a} onSaveNotes={saveNotes} />
           ))}
         </div>

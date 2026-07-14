@@ -22,6 +22,7 @@ import AutomationDetail from "@/pages/AutomationDetail";
 import LogsPage from "@/pages/Logs";
 import ExplorerPage from "@/pages/Explorer";
 import ChangelogPage from "@/pages/Changelog";
+import NotFoundPage from "@/pages/NotFound";
 
 type NavGroup = {
   label: string;
@@ -86,7 +87,7 @@ function AppShell() {
       if (res.ok) {
         const data = await res.json();
         setBadges({});
-        setHealthStatus(data.latestHealth?.overall_status ?? "unknown");
+        setHealthStatus(data.overallStatus ?? data.latestHealth?.overall_status ?? "unknown");
       }
     } catch {}
   }
@@ -115,7 +116,8 @@ function AppShell() {
       >
         <button
           onClick={() => !isMobile && setCollapsed(!collapsed)}
-          className="flex items-center gap-2"
+          className="flex items-center gap-2 rounded focus-visible:outline-none"
+          aria-label={isMobile ? "ZoOps home" : collapsed ? "Expand navigation" : "Collapse navigation"}
         >
           <div className="w-6 h-6 rounded bg-primary/20 flex items-center justify-center shrink-0">
             <Zap size={13} className="text-primary" />
@@ -125,7 +127,7 @@ function AppShell() {
           )}
         </button>
         {isMobile && (
-          <button onClick={() => setMobileOpen(false)} className="text-muted-foreground hover:text-foreground">
+          <button onClick={() => setMobileOpen(false)} aria-label="Close navigation" className="rounded p-1 text-muted-foreground hover:text-foreground">
             <X size={18} />
           </button>
         )}
@@ -187,11 +189,14 @@ function AppShell() {
   );
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ background: "var(--background)", color: "var(--foreground)" }}>
+    <div className="flex h-dvh min-h-dvh overflow-hidden" style={{ background: "var(--background)", color: "var(--foreground)" }}>
+      <a href="#main-content" className="fixed left-3 top-3 z-50 -translate-y-20 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-transform focus:translate-y-0">Skip to content</a>
 
       {/* Mobile backdrop */}
       {mobileOpen && (
-        <div
+        <button
+          type="button"
+          aria-label="Close navigation"
           className="fixed inset-0 z-30 bg-black/50 md:hidden"
           onClick={() => setMobileOpen(false)}
         />
@@ -199,6 +204,8 @@ function AppShell() {
 
       {/* Mobile drawer sidebar */}
       <aside
+        aria-label="Mobile navigation"
+        aria-hidden={!mobileOpen}
         className={cn(
           "fixed inset-y-0 left-0 z-40 flex flex-col w-[240px] border-r transition-transform duration-200 md:hidden",
           mobileOpen ? "translate-x-0" : "-translate-x-full"
@@ -210,6 +217,7 @@ function AppShell() {
 
       {/* Desktop sidebar */}
       <aside
+        aria-label="Primary navigation"
         className={cn(
           "hidden md:flex flex-col shrink-0 border-r transition-all duration-200",
           collapsed ? "w-[52px]" : "w-[216px]"
@@ -220,10 +228,10 @@ function AppShell() {
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col min-w-0 overflow-hidden outline-none">
         {/* Mobile top bar */}
         <div className="flex items-center h-12 px-4 gap-3 border-b md:hidden shrink-0" style={{ borderColor: "var(--sidebar-border)", background: "var(--sidebar)" }}>
-          <button onClick={() => setMobileOpen(true)} className="text-muted-foreground hover:text-foreground">
+          <button onClick={() => setMobileOpen(true)} aria-label="Open navigation" className="rounded p-1 text-muted-foreground hover:text-foreground">
             <Menu size={20} />
           </button>
           <div className="flex items-center gap-2">
@@ -253,6 +261,7 @@ function AppShell() {
             <Route path="/skills-personas" element={<ErrorBoundary label="Skills & Personas"><SkillsPersonas /></ErrorBoundary>} />
             <Route path="/health" element={<ErrorBoundary label="Health"><HealthPage /></ErrorBoundary>} />
             <Route path="/settings" element={<ErrorBoundary label="Settings"><SettingsPage /></ErrorBoundary>} />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </div>
       </main>

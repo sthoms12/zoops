@@ -104,7 +104,7 @@ export default function ExplorerPage() {
       <aside className="w-56 shrink-0 border-r border-border flex flex-col" style={{ background: "var(--sidebar)" }}>
         <div className="px-3 py-2.5 border-b border-border flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Databases</span>
-          <button onClick={fetchDatabases} disabled={loadingDbs} className="text-muted-foreground hover:text-foreground disabled:opacity-40">
+          <button onClick={fetchDatabases} disabled={loadingDbs} aria-label="Refresh databases" className="text-muted-foreground hover:text-foreground disabled:opacity-40">
             <RefreshCw size={11} className={cn(loadingDbs && "animate-spin")} />
           </button>
         </div>
