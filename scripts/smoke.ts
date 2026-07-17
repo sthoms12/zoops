@@ -6,7 +6,7 @@ const apiPaths = [
   "/api/dashboard", "/api/discovery", "/api/services", "/api/automations",
   "/api/automations/status", "/api/automations/meta", "/api/automations/calendar",
   "/api/skills-personas", "/api/health/history", "/api/settings",
-  "/api/events?limit=5", "/api/changelog", "/api/logs/list", "/api/explorer/databases",
+  "/api/events?limit=5", "/api/events?limit=invalid", "/api/changelog", "/api/logs/list", "/api/explorer/databases",
 ];
 
 const pagePaths = [
@@ -33,6 +33,12 @@ async function check(path: string, expectedType: "json" | "html") {
       const services = await response.clone().json() as Array<{ type?: string; endpoint?: string | null }>;
       const relativeSpaceEndpoint = services.find(service => service.type === "space-page" && service.endpoint && !/^https?:\/\//.test(service.endpoint));
       if (relativeSpaceEndpoint) failures.push(`${path}: returned a relative Space endpoint`);
+    }
+    if (path === "/api/automations/calendar" && response.ok) {
+      const calendar = await response.clone().json() as { automations?: Array<{ schedule_summary?: string | null }>; source?: { source_updated_at?: string | null } | null };
+      if (!Array.isArray(calendar.automations)) failures.push(`${path}: missing automations array`);
+      if (!calendar.source?.source_updated_at) failures.push(`${path}: missing source synchronization date`);
+      if (calendar.automations?.length && !calendar.automations.some(automation => automation.schedule_summary)) failures.push(`${path}: no schedule descriptions available`);
     }
   } catch (error) {
     failures.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);

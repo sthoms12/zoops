@@ -81,8 +81,8 @@ When a user asks you to install ZoOps, follow these exact steps:
 - **Discovery**: scans `/dev/shm/*.log`, `zosite.json` files, `Skills/`, and `.sqlite` files; Space inventory is synchronized separately from Zo's route API
 - **Space discovery**: fetches `https://api.zo.computer/space/routes` with the runtime identity token, caches metadata only in ignored `data/space-routes-snapshot.json`, includes page routes and non-`/api` HTML surfaces, and never anonymously health-checks private routes
 - **Background refresh**: discovery inventory, eligible public HTTP health checks, and composite health snapshots refresh every 5 minutes automatically; private/non-HTTP inventory is excluded from unchecked counts; AI sync never runs in the background
-- **Automation freshness**: stale cached `next_run` values are informational and collapse into one source-freshness warning; do not present them as multiple confirmed failures
-- **Health**: current status is derived from host, service, automation freshness, discovery freshness, and application errors; service checks retain latency and failure history
+- **Automation inventory**: cached schedules are informational, show their synchronization age, and never contribute to operational health; stale `next_run` values stay hidden
+- **Health**: current status is derived from host, monitored services, discovery freshness, and application errors; service checks retain latency and failure history
 - **Service control**: monitoring is read-only; restart/process-kill behavior is intentionally unavailable because managed hosting owns process lifecycle
 - **Secrets**: stored external reporting tokens are write-only through the settings API and are never returned to the browser
 - **Release checks**: run `bun run check`, then `bun run smoke` against a running production instance; also verify SQLite integrity and `setup.sh` syntax

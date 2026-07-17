@@ -53,11 +53,11 @@ Then ask your Zo AI:
 
 | Page | What it does |
 |------|-------------|
-| **Command Center** | Exception-first attention queue, inventory, upcoming automations, and current composite health |
+| **Command Center** | Exception-first attention queue, inventory, monitored services, and current composite health |
 | **Sites & Services** | Zo sites, zo.space pages, and published service surfaces |
 | **Services** | Registered services with live HTTP health checks, latency, failure streaks, and check history |
-| **Automations** | All your scheduled Zo agents — schedule, next run, delivery method |
-| **Schedule** | 14-day calendar view of upcoming automation runs |
+| **Automations** | Cached scheduled-agent inventory with source age, schedule, and delivery method |
+| **Schedule** | Cached schedule catalog grouped by daily, weekly, monthly, and other cadences |
 | **Discovery** | Auto-scanned workspace items (sites, DBs, skills, logs) |
 | **Workspace Changelog** | Diff between discovery scans — what was added or removed |
 | **Log Viewer** | Live tail of any `/dev/shm/*.log` service log, with severity coloring |
@@ -93,7 +93,7 @@ Then ask your Zo AI:
 
 ## Data
 
-All state lives in `data/zoops.db` (SQLite, gitignored). Each install gets a fresh database. On first boot, ZoOps scans your workspace and loads automations from `data/automations-snapshot.json`, which is a real Zo automation snapshot, not example data. **Reload snapshot** reads that file locally and never calls AI.
+All state lives in `data/zoops.db` (SQLite, gitignored). Each install gets a fresh database. On first boot, ZoOps scans your workspace. If `data/automations-snapshot.json` exists, it loads that local automation snapshot; otherwise the automation inventory starts empty. **Reload snapshot** reads that file locally and never calls AI.
 
 Zo Space discovery reads the authenticated route inventory directly from Zo's route API using the runtime identity token. ZoOps stores only path, route type, visibility, and capture time in a local last-known-good cache; route source code and credentials are never cached. Page routes and public-facing HTML API routes appear as site surfaces, while `/api/*`, internal probes, `robots.txt`, and `sitemap.xml` do not. Every Space link is stored as an absolute URL. Private pages remain visible but are excluded from anonymous health checks.
 
@@ -103,11 +103,15 @@ Automation rows are reconciled against the latest authoritative local snapshot, 
 
 Service monitoring is observational. Every five minutes ZoOps checks eligible public HTTP endpoints and records response time, HTTP status, last success, consecutive failures, and recent check history. Private Zo services, private Space routes, local-only ports, and non-HTTP records remain visible inventory but are excluded from automatic checks and unchecked-warning totals. ZoOps intentionally does not kill processes or restart services; process control belongs to Zo's managed hosting layer.
 
-Automation freshness is separate from schedule status. When the automation source is stale, ZoOps shows one snapshot-freshness warning and treats past cached `next_run` values as informational rather than reporting each as an operational failure. Zo currently exposes no direct non-AI automation inventory endpoint to ZoOps, so current schedules require an explicitly confirmed AI sync until such an endpoint is available.
+Automation data is cached reference information and never affects operational health. When its source is stale, ZoOps labels the synchronization age, hides cached next-run timestamps, and presents recurring schedules as a cadence catalog rather than inventing future dates. Zo currently exposes no direct non-AI automation inventory endpoint to ZoOps, so a current inventory requires an explicitly confirmed AI sync until such an endpoint is available.
 
 The settings API never returns stored reporting tokens to the browser. ZoOps still has no application-level authentication, so private service gating remains mandatory.
 
 Before a release, run `bun run check`, start a production instance, then run `bun run smoke`. The smoke test is read-only and can target another base URL with `ZOOPS_BASE_URL`.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development and verification workflow. Security-sensitive reports should follow [SECURITY.md](SECURITY.md).
 
 ---
 

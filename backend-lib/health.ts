@@ -33,7 +33,6 @@ export interface CompositeHealthInput {
   warningServices: number;
   uncheckedServices: number;
   staleServices: number;
-  automationFreshness: "fresh" | "stale" | "unknown";
   discoveryStale: boolean;
   recentErrors: number;
   criticalErrors: number;
@@ -68,7 +67,6 @@ export function deriveCompositeHealth(input: CompositeHealthInput): { status: He
   if (input.warningServices > 0) warnings.push(`${input.warningServices} monitored service${input.warningServices === 1 ? " returned" : "s returned"} warnings`);
   if (input.uncheckedServices > 0) warnings.push(`${input.uncheckedServices} monitored service${input.uncheckedServices === 1 ? " has" : "s have"} not been checked`);
   if (input.staleServices > 0) warnings.push(`${input.staleServices} service check${input.staleServices === 1 ? " is" : "s are"} stale`);
-  if (input.automationFreshness !== "fresh") warnings.push(`Automation data is ${input.automationFreshness}`);
   if (input.discoveryStale) warnings.push("Workspace discovery data is stale");
   if (input.recentErrors > 0) warnings.push(`${input.recentErrors} application error${input.recentErrors === 1 ? "" : "s"} recorded in the last 24 hours`);
   if (input.staleWorkflows > 0) warnings.push(`${input.staleWorkflows} workflow${input.staleWorkflows === 1 ? " is" : "s are"} stale`);
@@ -197,7 +195,6 @@ export function runHealthCheck(): HealthSnapshot {
     warningServices: serviceSummary.warning ?? 0,
     uncheckedServices: serviceSummary.unchecked ?? 0,
     staleServices: serviceSummary.stale ?? 0,
-    automationFreshness,
     discoveryStale,
     recentErrors,
     criticalErrors,
@@ -232,7 +229,6 @@ export function runHealthCheck(): HealthSnapshot {
         memOk: mem.usedPercent !== null ? mem.usedPercent < memWarnPercent : null,
         servicesOk: (serviceSummary.failed ?? 0) === 0,
         servicesChecked: (serviceSummary.unchecked ?? 0) === 0,
-        automationFresh: automationFreshness === "fresh",
         discoveryFresh: !discoveryStale,
         recentErrorsClear: recentErrors === 0,
       },
@@ -241,7 +237,6 @@ export function runHealthCheck(): HealthSnapshot {
           ((disk.usedPercent ?? 0) >= diskWarnPercent || (mem.usedPercent ?? 0) >= memWarnPercent) ? "warning" : "healthy",
         services: (serviceSummary.failed ?? 0) > 0 ? "failed" :
           (serviceSummary.warning ?? 0) > 0 || (serviceSummary.unchecked ?? 0) > 0 || (serviceSummary.stale ?? 0) > 0 ? "warning" : "healthy",
-        automations: automationFreshness === "fresh" ? "healthy" : "warning",
         discovery: discoveryStale ? "warning" : "healthy",
         application: criticalErrors > 0 ? "failed" : recentErrors > 0 ? "warning" : "healthy",
       },

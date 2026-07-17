@@ -105,7 +105,7 @@ export default function HealthPage() {
   const warnings: string[] = details.warnings ?? [];
   const components = details.components ?? {};
   const componentLabels: Record<string, string> = {
-    host: "Host resources", services: "Services", automations: "Automations",
+    host: "Host resources", services: "Services",
     discovery: "Discovery", application: "Application",
   };
 
@@ -129,7 +129,7 @@ export default function HealthPage() {
           <div className={cn("text-3xl font-bold", si.color)}>{si.label}</div>
           <div className="flex-1">
             <p className="text-xs text-muted-foreground">Last check: {fmtRelative(snap.timestamp)}</p>
-            <p className="text-xs text-muted-foreground mt-0.5">Composite status across host, services, automations, discovery, and application errors</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Composite status across host, services, discovery, and application errors</p>
           </div>
         </div>
       )}
@@ -219,7 +219,6 @@ export default function HealthPage() {
                 <CheckRow label="No stale workflows" ok={snap.stale_workflows === 0} />
                 <CheckRow label="No monitored service failures" ok={details.checks?.servicesOk ?? null} />
                 <CheckRow label="All monitored services checked" ok={details.checks?.servicesChecked ?? null} />
-                <CheckRow label="Automation data fresh" ok={details.checks?.automationFresh ?? null} />
                 <CheckRow label="Discovery data fresh" ok={details.checks?.discoveryFresh ?? null} />
                 <CheckRow label="No recent application errors" ok={details.checks?.recentErrorsClear ?? null} />
                 <CheckRow label="Disk under 80%" ok={snap.disk_used_percent === null ? null : snap.disk_used_percent < 80} />

@@ -29,7 +29,7 @@ interface DashboardData {
 }
 
 const componentLabels: Record<string, string> = {
-  host: "Host", services: "Services", automations: "Automations", discovery: "Discovery", application: "Application",
+  host: "Host", services: "Services", discovery: "Discovery", application: "Application",
 };
 
 function InventoryMetric({ label, value, tone = "default", to }: { label: string; value: number; tone?: string; to: string }) {
@@ -128,7 +128,7 @@ export default function CommandCenter({ onRefresh }: { onRefresh: () => void }) 
           <span className="text-xs text-muted-foreground">{attention.length} open</span>
         </div>
         {attention.length === 0 ? (
-          <p className="px-4 py-5 text-sm text-muted-foreground">Services, automation data, discovery, and application health are clear.</p>
+          <p className="px-4 py-5 text-sm text-muted-foreground">Services, discovery, and application health are clear.</p>
         ) : (
           <div className="divide-y divide-border/70">
             {attention.map(item => (
@@ -159,14 +159,14 @@ export default function CommandCenter({ onRefresh }: { onRefresh: () => void }) 
       <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.65fr] gap-4">
         <section className="bg-card border border-border rounded-lg overflow-hidden">
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-            <div className="flex items-center gap-2"><CalendarClock size={14} className="text-muted-foreground" /><h2 className="text-sm font-medium">Upcoming automations</h2></div>
-            <Link to="/automations" className="text-xs text-muted-foreground hover:text-foreground">{automationStats.active} active · {automationStats.overdue} confirmed overdue <ArrowRight size={11} className="inline ml-1" /></Link>
+            <div className="flex items-center gap-2"><CalendarClock size={14} className="text-muted-foreground" /><h2 className="text-sm font-medium">Automation inventory</h2></div>
+            <Link to="/automations" className="text-xs text-muted-foreground hover:text-foreground">{automationStats.active} cached active <ArrowRight size={11} className="inline ml-1" /></Link>
           </div>
           <div className="divide-y divide-border">
             {recentAutomations.length === 0 ? (
               <div className="px-4 py-6">
-                <p className="text-sm text-muted-foreground">No future runs appear in the current cache.</p>
-                <p className="text-xs text-muted-foreground mt-1">Review the overdue schedules or refresh the automation source.</p>
+                <p className="text-sm text-muted-foreground">Cached automation inventory is available.</p>
+                <p className="text-xs text-muted-foreground mt-1">Schedule timing is hidden until the source is synchronized.</p>
               </div>
             ) : recentAutomations.map((automation: any) => (
               <Link key={automation.id} to={`/automations/${automation.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-white/[0.025] transition-colors">
@@ -198,8 +198,8 @@ export default function CommandCenter({ onRefresh }: { onRefresh: () => void }) 
         <span className="flex items-center gap-1.5"><Server size={12} /> {inventory.total} service records</span>
         <Link to="/discovery" className="flex items-center gap-1.5 hover:text-foreground"><Boxes size={12} /> {data.stats.discoveredCount} discovered items</Link>
         <Link to="/sites" className="flex items-center gap-1.5 hover:text-foreground"><Globe2 size={12} /> {data.stats.liveSites} site surfaces</Link>
-        <Link to="/automations" className={cn("flex items-center gap-1.5 hover:text-foreground", automationSync?.freshness === "stale" && "text-yellow-400")}>
-          <Zap size={12} /> Automation source {automationSync?.freshness ?? "unknown"} · updated {fmtRelative(automationSync?.source_updated_at)}
+        <Link to="/automations" className="flex items-center gap-1.5 hover:text-foreground">
+          <Zap size={12} /> Cached automation inventory · synchronized {fmtRelative(automationSync?.source_updated_at)}
         </Link>
       </footer>
     </div>

@@ -15,4 +15,9 @@ describe("public HTTP monitoring eligibility", () => {
     expect(isPublicHttpService(service({ port: 50165 }))).toBe(false);
     expect(isPublicHttpService(service({ endpoint: "tcp://example.com:22" }))).toBe(false);
   });
+
+  test("excludes parameterized Space routes that cannot be checked literally", () => {
+    expect(isPublicHttpService(service({ type: "space-page", endpoint: "https://thomstech.zo.space/case-files/:slug", notes: "zo.space page route · public" }))).toBe(false);
+    expect(isPublicHttpService(service({ type: "space-page", endpoint: "https://thomstech.zo.space/files/*", notes: "zo.space page route · public" }))).toBe(false);
+  });
 });

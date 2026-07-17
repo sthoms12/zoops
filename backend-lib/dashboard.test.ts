@@ -41,6 +41,7 @@ describe("buildDashboardSummary", () => {
     const result = buildDashboardSummary({
       services: [
         service({ id: "private-space", type: "space-page", endpoint: "https://thomstech.zo.space/private", notes: "zo.space page route · private" }),
+        service({ id: "parameterized-space", type: "space-page", endpoint: "https://thomstech.zo.space/case-files/:slug", notes: "zo.space HTML API route · public · parameterized" }),
         service({ id: "private-service", endpoint: "https://zoops-thomstech.zo.computer" }),
         service({ id: "local", port: 50165 }),
       ],
@@ -53,6 +54,7 @@ describe("buildDashboardSummary", () => {
   test("does not report cached overdue schedules when automation source is stale", () => {
     const result = buildDashboardSummary({ services: [], overdueAutomations: 13, automationFreshness: "stale", healthDetails: {}, hasHealthSnapshot: true });
     expect(result.attention.map(item => item.id)).not.toContain("overdue-automations");
-    expect(result.attention.map(item => item.id)).toContain("automation-freshness");
+    expect(result.attention.map(item => item.id)).not.toContain("automation-freshness");
+    expect(result.attention).toEqual([]);
   });
 });

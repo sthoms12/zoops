@@ -45,7 +45,7 @@ function parseSchedule(rrule: string | null): string {
   } catch { return rrule; }
 }
 
-function AutomationCard({ automation, onSaveNotes }: { automation: Automation; onSaveNotes: (id: string, notes: string) => Promise<void> }) {
+function AutomationCard({ automation, scheduleCurrent, onSaveNotes }: { automation: Automation; scheduleCurrent: boolean; onSaveNotes: (id: string, notes: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(automation.user_notes ?? "");
   const [saving, setSaving] = useState(false);
@@ -90,7 +90,7 @@ function AutomationCard({ automation, onSaveNotes }: { automation: Automation; o
             <Calendar className="w-3 h-3" />
             {parseSchedule(automation.schedule_summary)}
           </span>
-          {automation.next_run && (
+          {scheduleCurrent && automation.next_run && (
             <span className={cn("flex items-center gap-1", automation.schedule_state === "overdue" && "text-yellow-400")}>
               <Clock className="w-3 h-3" />
               {automation.schedule_state === "overdue" ? "Overdue" : "Next"}: {fmtRelative(automation.next_run)}
@@ -275,10 +275,9 @@ export default function AutomationsPage() {
             {loading ? "Loading…" : `${automations.length} scheduled agents · ${active.length} active`}
           </p>
           {meta && (
-            <p className={cn("text-xs mt-1", meta.freshness === "stale" ? "text-yellow-400" : "text-muted-foreground")}>
-              {meta.source === "ai" ? "AI sync" : meta.source === "snapshot" ? "Local snapshot" : "Unknown source"}
-              {meta.source_updated_at ? ` · source updated ${fmtRelative(meta.source_updated_at)}` : ""}
-              {` · ${meta.freshness}`}
+            <p className="text-xs mt-1 text-muted-foreground">
+              Cached inventory
+              {meta.source_updated_at ? ` · synchronized ${fmtRelative(meta.source_updated_at)}` : ""}
             </p>
           )}
         </div>
@@ -320,8 +319,14 @@ export default function AutomationsPage() {
         </div>
       ) : (
         <div className="space-y-2">
+          {meta?.freshness !== "fresh" && (
+            <div className="rounded-lg border border-border bg-card px-4 py-3">
+              <p className="text-sm font-medium">Cached reference inventory</p>
+              <p className="text-xs text-muted-foreground mt-1">Active state and next-run timing may have changed since the last synchronization. Cached next-run times are hidden.</p>
+            </div>
+          )}
           {[...active.filter(a => a.schedule_state === "upcoming"), ...active.filter(a => a.schedule_state === "overdue"), ...active.filter(a => a.schedule_state === "unknown"), ...paused].map(a => (
-            <AutomationCard key={a.id} automation={a} onSaveNotes={saveNotes} />
+            <AutomationCard key={a.id} automation={a} scheduleCurrent={meta?.freshness === "fresh"} onSaveNotes={saveNotes} />
           ))}
         </div>
       )}

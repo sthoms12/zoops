@@ -1,67 +1,64 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Calendar, Clock } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { CalendarDays, ChevronRight, Clock3, Mail, PauseCircle, Radio } from "lucide-react";
+import { fmtRelative } from "@/lib/utils";
 import { toast } from "sonner";
 
 interface Automation {
   id: string;
   title: string;
   schedule_summary: string | null;
-  next_run: string | null;
+  delivery_method: string | null;
   active: number;
 }
 
 interface CalendarData {
   automations: Automation[];
+  source: {
+    source_updated_at: string | null;
+    freshness: "fresh" | "stale" | "unknown";
+  } | null;
 }
 
-function DayCard({ label, isToday, scheduled }: {
-  label: string;
-  isToday: boolean;
-  scheduled: Automation[];
-}) {
+type Cadence = "Daily" | "Weekly" | "Monthly" | "Other";
+
+const cadenceOrder: Cadence[] = ["Daily", "Weekly", "Monthly", "Other"];
+
+function cadenceFor(schedule: string | null): Cadence {
+  const value = (schedule ?? "").toUpperCase();
+  if (value.includes("DAILY") || value.includes("FREQ=DAILY")) return "Daily";
+  if (value.includes("WEEKLY") || value.includes("FREQ=WEEKLY")) return "Weekly";
+  if (value.includes("MONTHLY") || value.includes("FREQ=MONTHLY")) return "Monthly";
+  return "Other";
+}
+
+function ScheduleRow({ automation }: { automation: Automation }) {
   return (
-    <div className={cn(
-      "rounded-lg border bg-card overflow-hidden",
-      isToday ? "border-primary/40" : "border-border",
-      scheduled.length === 0 ? "opacity-50" : ""
-    )}>
-      <div className={cn(
-        "px-4 py-2.5 border-b flex items-center justify-between",
-        isToday ? "bg-primary/8 border-primary/20" : "bg-secondary/30 border-border"
-      )}>
-        <h3 className={cn("text-sm font-medium", isToday ? "text-primary" : "text-foreground")}>
-          {label}
-        </h3>
+    <Link
+      to={`/automations/${automation.id}`}
+      className="group grid gap-3 px-4 py-3.5 transition-colors hover:bg-white/[0.025] md:grid-cols-[minmax(0,1fr)_minmax(180px,0.7fr)_120px_auto] md:items-center"
+    >
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium text-foreground group-hover:text-primary">{automation.title}</p>
+        <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground md:hidden">
+          <Clock3 size={11} /> {automation.schedule_summary || "Schedule unavailable"}
+        </p>
       </div>
-      <div className="px-4 py-3">
-        {scheduled.length === 0 ? (
-          <p className="text-xs text-zinc-600 italic">Nothing scheduled</p>
-        ) : (
-          <div className="space-y-1.5">
-            {scheduled.map(a => {
-              const time = a.next_run
-                ? new Date(a.next_run).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })
-                : null;
-              return (
-                <Link key={a.id} to={`/automations/${a.id}`} className="flex items-center gap-2 group">
-                  <span className="w-2 h-2 rounded-full shrink-0 bg-blue-400/60" />
-                  <span className="text-xs text-muted-foreground truncate group-hover:text-foreground transition-colors flex-1">
-                    {a.title}
-                  </span>
-                  {time && (
-                    <span className="text-[10px] text-zinc-600 shrink-0 flex items-center gap-0.5">
-                      <Clock size={9} /> {time}
-                    </span>
-                  )}
-                </Link>
-              );
-            })}
-          </div>
-        )}
+      <p className="hidden items-center gap-1.5 text-xs text-muted-foreground md:flex">
+        <Clock3 size={11} className="shrink-0" />
+        <span className="truncate">{automation.schedule_summary || "Schedule unavailable"}</span>
+      </p>
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Mail size={11} className="shrink-0" /> {automation.delivery_method || "No delivery"}
+      </p>
+      <div className="flex items-center justify-between gap-3 md:justify-end">
+        <span className={`inline-flex items-center gap-1 text-[11px] ${automation.active ? "text-emerald-400" : "text-zinc-500"}`}>
+          {automation.active ? <Radio size={11} /> : <PauseCircle size={11} />}
+          {automation.active ? "Cached active" : "Cached paused"}
+        </span>
+        <ChevronRight size={13} className="text-zinc-600 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
       </div>
-    </div>
+    </Link>
   );
 }
 
@@ -81,68 +78,79 @@ export default function AutomationCalendarPage() {
       const res = await fetch("/api/automations/calendar");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setData(await res.json());
-    } catch (e: any) {
-      if (!quiet) toast.error(`Failed to load calendar: ${e.message}`);
+    } catch (error: any) {
+      if (!quiet) toast.error(`Failed to load schedule catalog: ${error.message}`);
     } finally {
       if (!quiet) setLoading(false);
     }
   }
 
-  // Build next 14 days starting today
-  function buildDays() {
-    if (!data) return [];
-    const days: { date: string; label: string; isToday: boolean }[] = [];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    for (let i = 0; i <= 13; i++) {
-      const d = new Date(today);
-      d.setDate(d.getDate() + i);
-      const dateStr = d.toISOString().split("T")[0];
-      const label = i === 0
-        ? `Today — ${d.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}`
-        : d.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
-      days.push({ date: dateStr, label, isToday: i === 0 });
+  const groups = useMemo(() => {
+    const result = new Map<Cadence, Automation[]>();
+    for (const cadence of cadenceOrder) result.set(cadence, []);
+    for (const automation of data?.automations ?? []) {
+      result.get(cadenceFor(automation.schedule_summary))?.push(automation);
     }
-    return days;
-  }
+    for (const rows of result.values()) rows.sort((a, b) => a.title.localeCompare(b.title));
+    return result;
+  }, [data]);
 
-  const days = buildDays();
-
-  function scheduledFor(dateStr: string): Automation[] {
-    if (!data) return [];
-    return data.automations.filter(a => {
-      if (!a.next_run || !a.active) return false;
-      return new Date(a.next_run).toISOString().split("T")[0] === dateStr;
-    });
-  }
+  const activeCount = data?.automations.filter(automation => automation.active).length ?? 0;
 
   return (
-    <div className="p-6 space-y-6 max-w-5xl">
-      <div>
-        <h1 className="text-xl font-semibold flex items-center gap-2">
-          <Calendar size={18} /> Automation Schedule
-        </h1>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {loading ? "Loading…" : `${data?.automations.length ?? 0} automations — next 14 days`}
-        </p>
-      </div>
+    <div className="max-w-5xl space-y-6 p-6 pb-10">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="mb-1 text-xs text-muted-foreground">Cached reference</p>
+          <h1 className="flex items-center gap-2 text-xl font-semibold">
+            <CalendarDays size={18} /> Schedule Catalog
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {loading ? "Loading…" : `${data?.automations.length ?? 0} automations · ${activeCount} cached active`}
+          </p>
+        </div>
+        <Link to="/automations" className="text-xs text-muted-foreground transition-colors hover:text-foreground">
+          Open automation inventory <ChevronRight size={12} className="inline" />
+        </Link>
+      </header>
+
+      {!loading && data && (
+        <section className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium">Schedules are descriptive</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">Future run dates are not projected from cached data.</p>
+          </div>
+          <p className="shrink-0 text-xs text-muted-foreground">
+            Synchronized {fmtRelative(data.source?.source_updated_at)}
+          </p>
+        </section>
+      )}
 
       {loading ? (
-        <div className="space-y-2">
-          {[...Array(6)].map((_, i) => (
-            <div key={i} className="h-20 rounded-lg border border-border bg-card animate-pulse" />
-          ))}
+        <div className="space-y-3">
+          {[...Array(4)].map((_, index) => <div key={index} className="h-28 animate-pulse rounded-lg border border-border bg-card" />)}
         </div>
-      ) : !data ? null : (
-        <div className="space-y-2">
-          {days.map(day => (
-            <DayCard
-              key={day.date}
-              label={day.label}
-              isToday={day.isToday}
-              scheduled={scheduledFor(day.date)}
-            />
-          ))}
+      ) : !data || data.automations.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border p-10 text-center">
+          <p className="text-sm text-muted-foreground">No automation schedules are cached.</p>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {cadenceOrder.map(cadence => {
+            const rows = groups.get(cadence) ?? [];
+            if (rows.length === 0) return null;
+            return (
+              <section key={cadence}>
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">{cadence}</h2>
+                  <span className="text-[11px] tabular-nums text-zinc-600">{rows.length}</span>
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+                  {rows.map(automation => <ScheduleRow key={automation.id} automation={automation} />)}
+                </div>
+              </section>
+            );
+          })}
         </div>
       )}
     </div>

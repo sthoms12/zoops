@@ -28,11 +28,7 @@ export interface DashboardSummaryInput {
 }
 
 export function buildDashboardSummary(input: DashboardSummaryInput) {
-  const monitorable = input.services.filter(service => {
-    if (!service.endpoint || !/^https?:\/\//i.test(service.endpoint)) return false;
-    if (service.type === "space-page" && service.notes?.includes(" · private")) return false;
-    try { return !new URL(service.endpoint).hostname.toLowerCase().endsWith(".zo.computer"); } catch { return false; }
-  });
+  const monitorable = input.services.filter(isPublicHttpService);
   const failed = monitorable.filter(service => service.status === "failed");
   const warnings = monitorable.filter(service => service.status === "warning");
   const unchecked = monitorable.filter(service => !service.last_health_checked_at);
@@ -45,7 +41,6 @@ export function buildDashboardSummary(input: DashboardSummaryInput) {
   if (warnings.length > 0) attention.push({ id: "warning-services", severity: "warning", title: `${warnings.length} service${warnings.length === 1 ? " returned" : "s returned"} a warning`, detail: "Review non-success HTTP responses and recent checks.", to: "/services" });
   if (unchecked.length > 0) attention.push({ id: "unchecked-services", severity: "warning", title: `${unchecked.length} public HTTP service${unchecked.length === 1 ? " has" : "s have"} not been checked`, detail: "Automatic checks run every five minutes.", to: "/services" });
   if (input.automationFreshness === "fresh" && input.overdueAutomations > 0) attention.push({ id: "overdue-automations", severity: "warning", title: `${input.overdueAutomations} automation schedule${input.overdueAutomations === 1 ? " is" : "s are"} overdue`, detail: "The current next-run time is in the past.", to: "/automations" });
-  if (input.automationFreshness !== "fresh") attention.push({ id: "automation-freshness", severity: "warning", title: `Automation snapshot is ${input.automationFreshness}`, detail: "Cached past run times are informational until a current non-AI source is available.", to: "/automations" });
   if (input.healthDetails?.components?.discovery === "warning") attention.push({ id: "discovery-stale", severity: "warning", title: "Workspace discovery is stale", detail: "Run a scan to refresh the workspace inventory.", to: "/discovery" });
   const recentErrors = Number(input.healthDetails?.recentErrors ?? 0);
   if (recentErrors > 0) attention.push({ id: "application-errors", severity: input.healthDetails?.components?.application === "failed" ? "critical" : "warning", title: `${recentErrors} recent application error${recentErrors === 1 ? "" : "s"}`, detail: "Review captured backend and frontend errors.", to: "/health" });
@@ -64,3 +59,4 @@ export function buildDashboardSummary(input: DashboardSummaryInput) {
     },
   };
 }
+import { isPublicHttpService } from "./service-monitoring";

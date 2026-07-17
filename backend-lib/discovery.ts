@@ -331,6 +331,10 @@ export function spaceRouteEndpoint(baseUrl: string, path: string): string | null
   return `${baseUrl.replace(/\/$/, "")}${path}`;
 }
 
+export function isParameterizedRoute(path: string): boolean {
+  return path.split("/").some(segment => segment.startsWith(":") || segment === "*");
+}
+
 async function loadSpaceRoutes(): Promise<{ routes: SpaceRouteEntry[]; source: "live" | "cache" | "unavailable"; sourceUpdatedAt: string | null; error?: string }> {
   const token = process.env.ZO_CLIENT_IDENTITY_TOKEN || "";
   if (token) {
@@ -387,7 +391,11 @@ export async function syncSpaceRoutesFromSnapshot(): Promise<SpaceSyncResult> {
       name=excluded.name,
       endpoint=excluded.endpoint,
       notes=excluded.notes,
-      status=CASE WHEN services.endpoint IS NOT excluded.endpoint THEN 'detected' ELSE services.status END,
+      status=CASE WHEN excluded.notes LIKE '%parameterized%' OR services.endpoint IS NOT excluded.endpoint THEN 'detected' ELSE services.status END,
+      last_health_checked_at=CASE WHEN excluded.notes LIKE '%parameterized%' THEN NULL ELSE services.last_health_checked_at END,
+      http_status=CASE WHEN excluded.notes LIKE '%parameterized%' THEN NULL ELSE services.http_status END,
+      consecutive_failures=CASE WHEN excluded.notes LIKE '%parameterized%' THEN 0 ELSE services.consecutive_failures END,
+      last_error=CASE WHEN excluded.notes LIKE '%parameterized%' THEN NULL ELSE services.last_error END,
       is_auto_detected=1,
       last_checked_at=excluded.last_checked_at,
       updated_at=excluded.updated_at
@@ -405,7 +413,8 @@ export async function syncSpaceRoutesFromSnapshot(): Promise<SpaceSyncResult> {
     const name = `Space: ${label}`;
     const endpoint = spaceRouteEndpoint(BASE, r.path);
     const visibility = r.public ? "public" : "private";
-    const notes = `zo.space ${r.type === "page" ? "page" : "HTML API"} route · ${visibility}`;
+    const parameterized = isParameterizedRoute(r.path);
+    const notes = `zo.space ${r.type === "page" ? "page" : "HTML API"} route · ${visibility}${parameterized ? " · parameterized" : ""}`;
     const existing = db.prepare("SELECT id FROM services WHERE id=?").get(id);
     upsert.run(id, name, endpoint, notes);
     if (!existing) added.push(name);

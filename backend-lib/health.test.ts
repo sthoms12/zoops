@@ -3,7 +3,7 @@ import { affectsOperationalHealth, deriveCompositeHealth, type CompositeHealthIn
 
 const healthy: CompositeHealthInput = {
   hostFailed: false, hostWarning: false, failedServices: 0, warningServices: 0,
-  uncheckedServices: 0, staleServices: 0, automationFreshness: "fresh",
+  uncheckedServices: 0, staleServices: 0,
   discoveryStale: false, recentErrors: 0, criticalErrors: 0, staleWorkflows: 0,
 };
 
@@ -18,10 +18,10 @@ describe("deriveCompositeHealth", () => {
     expect(result.warnings).toContain("1 monitored service is unreachable");
   });
 
-  test("stale operational data makes overall health warning", () => {
-    const result = deriveCompositeHealth({ ...healthy, automationFreshness: "stale", discoveryStale: true });
+  test("stale discovery data makes overall health warning", () => {
+    const result = deriveCompositeHealth({ ...healthy, discoveryStale: true });
     expect(result.status).toBe("warning");
-    expect(result.warnings).toEqual(["Automation data is stale", "Workspace discovery data is stale"]);
+    expect(result.warnings).toEqual(["Workspace discovery data is stale"]);
   });
 
   test("critical application errors make overall health failed", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isSpaceSiteSurface, normalizeSpaceRoute, spaceRouteEndpoint } from "./discovery";
+import { isParameterizedRoute, isSpaceSiteSurface, normalizeSpaceRoute, spaceRouteEndpoint } from "./discovery";
 
 describe("Zo Space route discovery", () => {
   test("normalizes live and legacy route payloads", () => {
@@ -18,5 +18,11 @@ describe("Zo Space route discovery", () => {
   test("never produces relative health-check endpoints", () => {
     expect(spaceRouteEndpoint("https://example.zo.space/", "/about")).toBe("https://example.zo.space/about");
     expect(spaceRouteEndpoint("", "/about")).toBeNull();
+  });
+
+  test("recognizes parameterized routes that need a concrete URL", () => {
+    expect(isParameterizedRoute("/case-files/:slug")).toBe(true);
+    expect(isParameterizedRoute("/files/*")).toBe(true);
+    expect(isParameterizedRoute("/case-files/archive")).toBe(false);
   });
 });

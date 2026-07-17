@@ -12,8 +12,10 @@ export function isPublicHttpService(service: MonitorableService): boolean {
   if (!service.endpoint || !/^https?:\/\//i.test(service.endpoint)) return false;
   if (service.type === "space-page" && service.notes?.includes(" · private")) return false;
   try {
-    const hostname = new URL(service.endpoint).hostname.toLowerCase();
+    const url = new URL(service.endpoint);
+    const hostname = url.hostname.toLowerCase();
     if (hostname.endsWith(".zo.computer")) return false;
+    if (service.type === "space-page" && url.pathname.split("/").some(segment => segment.startsWith(":") || segment === "*")) return false;
   } catch {
     return false;
   }

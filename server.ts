@@ -11,6 +11,8 @@ import { getRuntimePort, getSetting } from "./backend-lib/settings";
 import { validateAutomationNotes, validateFrontendError, validateRegistryInput, validateServiceInput, validateSettingsInput } from "./backend-lib/validation";
 import { buildDashboardSummary } from "./backend-lib/dashboard";
 import { checkPublicHttpServices, checkService } from "./backend-lib/service-monitoring";
+import { collectRows, resolveWorkspaceDatabasePath } from "./backend-lib/explorer";
+import { boundedInteger } from "./backend-lib/request-utils";
 
 type Mode = "development" | "production";
 const mode: Mode = process.env.NODE_ENV === "production" ? "production" : "development";
@@ -185,13 +187,13 @@ app.get("/api/dashboard", c => {
   const discoveryStale = !lastScanAt || Date.now() - new Date(lastScanAt).getTime() > 15 * 60 * 1000;
   const { recentErrors, criticalErrors } = getAppEventHealthSummary();
   const storedHealthDetails = latestHealth ? JSON.parse(latestHealth.details || "{}") : {};
+  const { automations: _cachedAutomationComponent, ...storedComponents } = storedHealthDetails.components ?? {};
   const currentHealthDetails = {
     ...storedHealthDetails,
     recentErrors,
     components: {
-      ...(storedHealthDetails.components ?? {}),
+      ...storedComponents,
       discovery: discoveryStale ? "warning" : "healthy",
-      automations: automationFreshnessState === "fresh" ? "healthy" : "warning",
       application: criticalErrors > 0 ? "failed" : recentErrors > 0 ? "warning" : "healthy",
     },
   };
@@ -199,7 +201,6 @@ app.get("/api/dashboard", c => {
   const currentComponents = {
     host: storedHealthDetails.components?.host ?? latestHealth?.overall_status ?? "unknown",
     services: dashboardSummary.inventory.failed > 0 ? "failed" : dashboardSummary.inventory.unchecked > 0 ? "warning" : "healthy",
-    automations: automationFreshnessState === "fresh" ? "healthy" : "warning",
     discovery: discoveryStale ? "warning" : "healthy",
     application: criticalErrors > 0 ? "failed" : recentErrors > 0 ? "warning" : "healthy",
   };
@@ -217,7 +218,7 @@ app.get("/api/dashboard", c => {
     automationStats: { active: automationsCount, overdue: automationFreshnessState === "fresh" ? overdueAutomations : 0, cachedOverdue: overdueAutomations, upcoming: recentAutomations.length },
     components: currentComponents,
     overallStatus,
-    recentAutomations,
+    recentAutomations: automationFreshnessState === "fresh" ? recentAutomations : [],
     automationSync: automationSync ? {
       ...automationSync,
       freshness: automationFreshnessState,
@@ -403,7 +404,11 @@ app.post("/api/automations/deep-refresh", async c => {
 // Calendar: future scheduled automations
 app.get("/api/automations/calendar", c => {
   const automations = db.prepare("SELECT * FROM zo_automations ORDER BY title ASC").all() as any[];
-  return c.json({ automations });
+  const source = db.prepare("SELECT source,source_updated_at,record_count FROM automation_sync_state WHERE id=1").get() as any;
+  return c.json({
+    automations,
+    source: source ? { ...source, freshness: automationFreshness(source.source_updated_at) } : null,
+  });
 });
 
 app.get("/api/automations/:id", c => {
@@ -534,13 +539,13 @@ app.post("/api/errors", async c => {
 });
 
 app.get("/api/events", c => {
-  const limit = parseInt(c.req.query("limit") ?? "100");
+  const limit = boundedInteger(c.req.query("limit"), 100, 1, 500);
   const type = c.req.query("type");
   let query = "SELECT * FROM app_events WHERE 1=1";
   const params: any[] = [];
   if (type) { query += " AND type=?"; params.push(type); }
   query += " ORDER BY timestamp DESC LIMIT ?";
-  params.push(Math.min(limit, 500));
+  params.push(limit);
   const events = db.prepare(query).all(...params);
   return c.json(events);
 });
@@ -571,7 +576,7 @@ app.get("/api/logs/list", c => {
 app.get("/api/logs/:name", async c => {
   const raw = c.req.param("name");
   const safeName = raw.replace(/[^a-zA-Z0-9._-]/g, "");
-  const lines = Math.min(parseInt(c.req.query("lines") ?? "300"), 1000);
+  const lines = boundedInteger(c.req.query("lines"), 300, 1, 1000);
   const path = `/dev/shm/${safeName}.log`;
   if (!existsSync(path)) return c.json({ lines: [], error: "Log file not found" });
   try {
@@ -593,11 +598,11 @@ app.get("/api/explorer/databases", c => {
 });
 
 app.post("/api/explorer/tables", async c => {
-  const { dbPath } = await c.req.json();
-  if (!dbPath || !/^\/home\/workspace\/.+\.(db|sqlite|sqlite3)$/.test(dbPath)) {
+  const body = await c.req.json().catch(() => null) as { dbPath?: unknown } | null;
+  const dbPath = resolveWorkspaceDatabasePath(body?.dbPath);
+  if (!dbPath) {
     return c.json({ error: "Invalid database path" }, 400);
   }
-  if (!existsSync(dbPath)) return c.json({ error: "File not found" }, 404);
   try {
     const { Database } = await import("bun:sqlite");
     const target = new Database(dbPath, { readonly: true });
@@ -610,19 +615,20 @@ app.post("/api/explorer/tables", async c => {
 });
 
 app.post("/api/explorer/query", async c => {
-  const { dbPath, query: sql } = await c.req.json();
-  if (!dbPath || !/^\/home\/workspace\/.+\.(db|sqlite|sqlite3)$/.test(dbPath)) {
+  const body = await c.req.json().catch(() => null) as { dbPath?: unknown; query?: unknown } | null;
+  const dbPath = resolveWorkspaceDatabasePath(body?.dbPath);
+  const sql = typeof body?.query === "string" ? body.query : "";
+  if (!dbPath) {
     return c.json({ error: "Invalid database path" }, 400);
   }
   const trimmed = (sql || "").trim().toUpperCase();
   if (!trimmed.startsWith("SELECT") && !trimmed.startsWith("PRAGMA")) {
     return c.json({ error: "Only SELECT and PRAGMA queries are allowed" }, 400);
   }
-  if (!existsSync(dbPath)) return c.json({ error: "File not found" }, 404);
   try {
     const { Database } = await import("bun:sqlite");
     const target = new Database(dbPath, { readonly: true });
-    const rows = (target.prepare(sql).all() as any[]).slice(0, 500);
+    const rows = collectRows(target.prepare(sql).iterate() as Iterable<any>, 500);
     target.close();
     return c.json({ rows, count: rows.length });
   } catch (e: any) {
