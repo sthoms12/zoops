@@ -1,8 +1,8 @@
 import { execSync } from "child_process";
-import { existsSync, readdirSync, statSync, readFileSync } from "fs";
+import { existsSync, readdirSync, statSync, readFileSync, writeFileSync, mkdirSync } from "fs";
 import { join, dirname, basename } from "path";
 import { db, generateId, now } from "./db";
-import { getWorkspaceRoots } from "./settings";
+import { getWorkspaceRoots, getSpaceBaseUrl } from "./settings";
 
 const SECRET_PATTERNS = /key|token|secret|password|pass|pwd|auth|bearer|credential/i;
 
@@ -263,24 +263,27 @@ export function persistDiscovery(items: DiscoveredItem[]) {
   }
 }
 
-export function syncZoSitesToServices(): { added: string[]; total: number } {
+export function syncZoSitesToServices(): { added: string[]; removed: number; total: number } {
   const zosites = getWorkspaceRoots().flatMap(root => findFiles(root, "zosite.json"));
   const upsert = db.prepare(`
-    INSERT INTO services (id, name, type, status, endpoint, port, notes, last_checked_at, updated_at)
-    VALUES (?, ?, 'zo-site', 'detected', NULL, ?, ?, datetime('now'), datetime('now'))
+    INSERT INTO services (id, name, type, status, endpoint, port, notes, is_auto_detected, last_checked_at, updated_at)
+    VALUES (?, ?, 'zo-site', 'detected', NULL, ?, ?, 1, datetime('now'), datetime('now'))
     ON CONFLICT(id) DO UPDATE SET
       name=excluded.name,
       port=excluded.port,
       notes=excluded.notes,
+      is_auto_detected=1,
       last_checked_at=excluded.last_checked_at,
       updated_at=excluded.updated_at
   `);
   const added: string[] = [];
+  const validIds: string[] = [];
   for (const p of zosites) {
     try {
       const cfg = JSON.parse(safeRead(p, 64 * 1024));
       const name: string = cfg.name || basename(dirname(p));
       const id = name.replace(/[^a-zA-Z0-9]/g, "_");
+      validIds.push(id);
       const port: number | null = cfg.local_port || cfg.publish?.published_port || null;
       const publishLabel = cfg.publish?.label ? ` · label ${cfg.publish.label}` : "";
       const notes = `Zo Site in ${dirname(p)}${publishLabel}`;
@@ -289,52 +292,195 @@ export function syncZoSitesToServices(): { added: string[]; total: number } {
       if (!existing && result.changes > 0) added.push(name);
     } catch {}
   }
+  // Remove zo-site entries whose zosite.json no longer exists
+  let removed = 0;
+  if (validIds.length > 0) {
+    const placeholders = validIds.map(() => "?").join(",");
+    removed = (db.prepare(`DELETE FROM services WHERE type='zo-site' AND id NOT IN (${placeholders})`).run(...validIds)).changes;
+  } else {
+    removed = (db.prepare("DELETE FROM services WHERE type='zo-site'").run()).changes;
+  }
   const total = (db.prepare("SELECT COUNT(*) as c FROM services WHERE type='zo-site'").get() as { c: number })?.c ?? 0;
-  return { added, total };
+  return { added, removed, total };
 }
 
-export function syncSpaceRoutesFromSnapshot(): { added: string[]; total: number } {
-  const snapshotPath = join(import.meta.dir, "space-routes-snapshot.json");
-  if (!existsSync(snapshotPath)) return { added: [], total: 0 };
+export type SpaceRouteEntry = { path: string; type: "page" | "api"; public: boolean };
+export type SpaceSyncResult = { added: string[]; removed: number; total: number; source: "live" | "cache" | "unavailable"; sourceUpdatedAt: string | null; error?: string };
 
-  type RouteEntry = { path: string; route_type: string; public: boolean };
-  let routes: RouteEntry[] = [];
+const SPACE_ROUTES_API = "https://api.zo.computer/space/routes";
+const SPACE_ROUTES_CACHE = join(import.meta.dir, "..", "data", "space-routes-snapshot.json");
+
+export function normalizeSpaceRoute(input: unknown): SpaceRouteEntry | null {
+  if (!input || typeof input !== "object") return null;
+  const route = input as Record<string, unknown>;
+  const path = typeof route.path === "string" ? route.path.trim() : "";
+  const type = route.type === "page" || route.route_type === "page" ? "page" : route.type === "api" || route.route_type === "api" ? "api" : null;
+  if (!path.startsWith("/") || !type) return null;
+  return { path, type, public: route.public === true };
+}
+
+export function isSpaceSiteSurface(route: SpaceRouteEntry): boolean {
+  if (route.path.startsWith("/__")) return false;
+  if (route.type === "page") return true;
+  if (route.path.startsWith("/api/")) return false;
+  return !["/robots.txt", "/sitemap.xml"].includes(route.path);
+}
+
+export function spaceRouteEndpoint(baseUrl: string, path: string): string | null {
+  if (!/^https?:\/\//.test(baseUrl)) return null;
+  return `${baseUrl.replace(/\/$/, "")}${path}`;
+}
+
+export function isParameterizedRoute(path: string): boolean {
+  return path.split("/").some(segment => segment.startsWith(":") || segment === "*");
+}
+
+async function loadSpaceRoutes(): Promise<{ routes: SpaceRouteEntry[]; source: "live" | "cache" | "unavailable"; sourceUpdatedAt: string | null; error?: string }> {
+  const token = process.env.ZO_CLIENT_IDENTITY_TOKEN || "";
+  if (token) {
+    try {
+      const response = await fetch(SPACE_ROUTES_API, {
+        headers: { Authorization: token, Accept: "application/json" },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error(`Route inventory returned HTTP ${response.status}`);
+      const payload = await response.json();
+      if (!Array.isArray(payload)) throw new Error("Route inventory response was not an array");
+      const routes = payload.map(normalizeSpaceRoute).filter((route): route is SpaceRouteEntry => Boolean(route));
+      const sourceUpdatedAt = now();
+      mkdirSync(dirname(SPACE_ROUTES_CACHE), { recursive: true });
+      writeFileSync(SPACE_ROUTES_CACHE, JSON.stringify({ capturedAt: sourceUpdatedAt, routes }, null, 2));
+      return { routes, source: "live", sourceUpdatedAt };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const cached = readSpaceRouteCache();
+      return cached ? { ...cached, source: "cache", error: message } : { routes: [], source: "unavailable", sourceUpdatedAt: null, error: message };
+    }
+  }
+  const cached = readSpaceRouteCache();
+  return cached ? { ...cached, source: "cache" } : { routes: [], source: "unavailable", sourceUpdatedAt: null, error: "Zo identity token unavailable and no route cache exists" };
+}
+
+function readSpaceRouteCache(): { routes: SpaceRouteEntry[]; sourceUpdatedAt: string | null } | null {
+  if (!existsSync(SPACE_ROUTES_CACHE)) return null;
   try {
-    routes = JSON.parse(readFileSync(snapshotPath, "utf-8")) as RouteEntry[];
-  } catch { return { added: [], total: 0 }; }
+    const payload = JSON.parse(readFileSync(SPACE_ROUTES_CACHE, "utf-8"));
+    const rawRoutes = Array.isArray(payload) ? payload : payload.routes;
+    if (!Array.isArray(rawRoutes)) return null;
+    const routes = rawRoutes.map(normalizeSpaceRoute).filter((route): route is SpaceRouteEntry => Boolean(route));
+    return { routes, sourceUpdatedAt: typeof payload.capturedAt === "string" ? payload.capturedAt : null };
+  } catch { return null; }
+}
 
-  const BASE = "https://thomstech.zo.space";
+export async function syncSpaceRoutesFromSnapshot(): Promise<SpaceSyncResult> {
+  const loaded = await loadSpaceRoutes();
+  if (loaded.source === "unavailable") {
+    return {
+      added: [], removed: 0,
+      total: (db.prepare("SELECT COUNT(*) as c FROM services WHERE type='space-page'").get() as { c: number })?.c ?? 0,
+      source: loaded.source, sourceUpdatedAt: loaded.sourceUpdatedAt, error: loaded.error,
+    };
+  }
+  const routes = loaded.routes.filter(isSpaceSiteSurface);
+
+  const BASE = getSpaceBaseUrl();
   const upsert = db.prepare(`
-    INSERT INTO services (id, name, type, status, endpoint, notes, last_checked_at, updated_at)
-    VALUES (?, ?, 'space-page', 'detected', ?, ?, datetime('now'), datetime('now'))
+    INSERT INTO services (id, name, type, status, endpoint, notes, is_auto_detected, last_checked_at, updated_at)
+    VALUES (?, ?, 'space-page', 'detected', ?, ?, 1, datetime('now'), datetime('now'))
     ON CONFLICT(id) DO UPDATE SET
       name=excluded.name,
       endpoint=excluded.endpoint,
       notes=excluded.notes,
+      status=CASE WHEN excluded.notes LIKE '%parameterized%' OR services.endpoint IS NOT excluded.endpoint THEN 'detected' ELSE services.status END,
+      last_health_checked_at=CASE WHEN excluded.notes LIKE '%parameterized%' THEN NULL ELSE services.last_health_checked_at END,
+      http_status=CASE WHEN excluded.notes LIKE '%parameterized%' THEN NULL ELSE services.http_status END,
+      consecutive_failures=CASE WHEN excluded.notes LIKE '%parameterized%' THEN 0 ELSE services.consecutive_failures END,
+      last_error=CASE WHEN excluded.notes LIKE '%parameterized%' THEN NULL ELSE services.last_error END,
+      is_auto_detected=1,
       last_checked_at=excluded.last_checked_at,
       updated_at=excluded.updated_at
   `);
 
   const added: string[] = [];
+  const validIds: string[] = [];
   for (const r of routes) {
-    // Skip internal probes and all API routes
-    if (r.path.startsWith("/__") || r.route_type === "api") continue;
     const slug = r.path.replace(/^\//, "") || "home";
     const id = `space_${slug}`;
+    validIds.push(id);
     const knownLabels: Record<string, string> = { "zoops": "ZoOps" };
     const defaultLabel = r.path === "/" ? "Home" : slug.split("-").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
     const label = knownLabels[slug] ?? defaultLabel;
     const name = `Space: ${label}`;
-    const endpoint = `${BASE}${r.path}`;
+    const endpoint = spaceRouteEndpoint(BASE, r.path);
     const visibility = r.public ? "public" : "private";
-    const notes = `zo.space ${r.route_type} route · ${visibility}`;
+    const parameterized = isParameterizedRoute(r.path);
+    const notes = `zo.space ${r.type === "page" ? "page" : "HTML API"} route · ${visibility}${parameterized ? " · parameterized" : ""}`;
     const existing = db.prepare("SELECT id FROM services WHERE id=?").get(id);
     upsert.run(id, name, endpoint, notes);
     if (!existing) added.push(name);
   }
 
+  // Remove space-page entries no longer in the snapshot
+  let removed = 0;
+  if (validIds.length > 0) {
+    const placeholders = validIds.map(() => "?").join(",");
+    removed = (db.prepare(`DELETE FROM services WHERE type='space-page' AND id NOT IN (${placeholders})`).run(...validIds)).changes;
+  } else {
+    removed = (db.prepare("DELETE FROM services WHERE type='space-page'").run()).changes;
+  }
+
   const total = (db.prepare("SELECT COUNT(*) as c FROM services WHERE type='space-page'").get() as { c: number })?.c ?? 0;
-  return { added, total };
+  return { added, removed, total, source: loaded.source, sourceUpdatedAt: loaded.sourceUpdatedAt, ...(loaded.error ? { error: loaded.error } : {}) };
+}
+
+export function syncServicesFromLogs(): { added: string[]; removed: number } {
+  let logNames: string[] = [];
+  try {
+    logNames = readdirSync("/dev/shm")
+      .filter(f =>
+        f.endsWith(".log") &&
+        !f.endsWith("_err.log") &&
+        !f.endsWith("-proxy.log") &&
+        !f.endsWith("-browser.log")
+      )
+      .map(f => f.replace(/\.log$/, ""));
+  } catch { return { added: [], removed: 0 }; }
+
+  const upsert = db.prepare(`
+    INSERT INTO services (id, name, type, status, notes, is_auto_detected, last_checked_at, updated_at)
+    VALUES (?, ?, 'service', 'detected', ?, 1, datetime('now'), datetime('now'))
+    ON CONFLICT(id) DO UPDATE SET
+      name=excluded.name,
+      notes=excluded.notes,
+      is_auto_detected=1,
+      last_checked_at=excluded.last_checked_at,
+      updated_at=excluded.updated_at
+    -- endpoint and port are intentionally not overwritten so manually set URLs persist
+  `);
+
+  const added: string[] = [];
+  const validIds: string[] = [];
+  for (const name of logNames) {
+    const id = name.replace(/[^a-zA-Z0-9]/g, "_");
+    validIds.push(id);
+    const notes = `Auto-detected from /dev/shm/${name}.log`;
+    const existing = db.prepare("SELECT id, type FROM services WHERE id=?").get(id) as { id: string; type: string } | null;
+    // Don't overwrite an entry already managed by another sync (zo-site, space-page, zo-space)
+    if (existing && existing.type !== "service") continue;
+    upsert.run(id, name, notes);
+    if (!existing) added.push(name);
+  }
+
+  // Remove log-based service entries whose log files no longer exist
+  let removed = 0;
+  if (validIds.length > 0) {
+    const placeholders = validIds.map(() => "?").join(",");
+    removed = (db.prepare(`DELETE FROM services WHERE type='service' AND id NOT IN (${placeholders})`).run(...validIds)).changes;
+  } else {
+    removed = (db.prepare("DELETE FROM services WHERE type='service'").run()).changes;
+  }
+
+  return { added, removed };
 }
 
 export function detectServicesFromLogs(): Array<{ name: string; logPath: string; errPath: string | null }> {

@@ -19,7 +19,7 @@ function StatusIcon({ status }: { status: string }) {
   }
 }
 
-function ServiceRow({ svc, onCheck, onDelete, onRestart, checking, restarting }: { svc: any; onCheck: (id: string) => void; onDelete: (id: string) => void; onRestart: (id: string) => void; checking: boolean; restarting: boolean }) {
+function ServiceRow({ svc, onCheck, onDelete, onCancelDelete, checking, confirmingDelete }: { svc: any; onCheck: (id: string) => void; onDelete: (id: string) => void; onCancelDelete: () => void; checking: boolean; confirmingDelete: boolean }) {
   return (
     <div className="px-4 py-3 border-b border-border hover:bg-white/5 transition-colors">
       <div className="flex items-start gap-3">
@@ -44,7 +44,12 @@ function ServiceRow({ svc, onCheck, onDelete, onRestart, checking, restarting }:
                 <ExternalLink size={11} /> <span className="hidden sm:inline">Open</span>
               </a>
             )}
-            <span className="text-xs text-zinc-600">{fmtRelative(svc.last_checked_at)}</span>
+            <span className="text-xs text-zinc-600">
+              {svc.last_health_checked_at ? `checked ${fmtRelative(svc.last_health_checked_at)}` : "not checked"}
+            </span>
+            {svc.response_ms !== null && svc.response_ms !== undefined && <span className="text-xs text-zinc-600 font-mono">{svc.response_ms}ms</span>}
+            {svc.http_status && <span className="text-xs text-zinc-600 font-mono">HTTP {svc.http_status}</span>}
+            {svc.consecutive_failures > 0 && <span className="text-xs text-red-400">{svc.consecutive_failures} consecutive failure{svc.consecutive_failures === 1 ? "" : "s"}</span>}
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
@@ -52,14 +57,11 @@ function ServiceRow({ svc, onCheck, onDelete, onRestart, checking, restarting }:
             {checking ? <RefreshCw size={10} className="animate-spin" /> : <RefreshCw size={10} />}
             <span className="hidden sm:inline">{checking ? "Checking" : "Check"}</span>
           </button>
-          {svc.port && (
-            <button onClick={() => onRestart(svc.id)} disabled={restarting} className="text-xs px-2 py-1 rounded border border-blue-500/20 hover:bg-blue-500/10 text-blue-400 transition-colors disabled:opacity-50 flex items-center gap-1">
-              {restarting ? <RefreshCw size={10} className="animate-spin" /> : null}
-              <span>{restarting ? "Restart…" : "Restart"}</span>
-            </button>
-          )}
           {!svc.is_auto_detected && (
-            <button onClick={() => onDelete(svc.id)} className="text-xs px-2 py-1 rounded border border-red-500/20 hover:bg-red-500/10 text-red-400 transition-colors">Remove</button>
+            confirmingDelete ? <>
+              <button onClick={() => onDelete(svc.id)} className="text-xs px-2 py-1 rounded border border-red-500/30 bg-red-500/10 text-red-400">Confirm remove</button>
+              <button onClick={onCancelDelete} className="text-xs px-2 py-1 rounded text-muted-foreground hover:text-foreground">Cancel</button>
+            </> : <button onClick={() => onDelete(svc.id)} className="text-xs px-2 py-1 rounded border border-red-500/20 hover:bg-red-500/10 text-red-400 transition-colors">Remove</button>
           )}
         </div>
       </div>
@@ -71,6 +73,12 @@ function AddServiceModal({ onClose, onAdded }: { onClose: () => void; onAdded: (
   const [form, setForm] = useState({ name: "", type: "service", endpoint: "", port: "", notes: "" });
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -80,7 +88,11 @@ function AddServiceModal({ onClose, onAdded }: { onClose: () => void; onAdded: (
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...form, port: form.port ? parseInt(form.port) : null }),
       });
-      if (!res.ok) { toast.error("Failed to add service"); return; }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(Object.values(data.fields ?? {})[0] as string || data.message || "Failed to add service");
+        return;
+      }
       toast.success("Service added");
       onAdded();
       onClose();
@@ -89,9 +101,9 @@ function AddServiceModal({ onClose, onAdded }: { onClose: () => void; onAdded: (
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-      <div className="bg-card border border-border rounded-lg w-full max-w-md p-6 space-y-4">
-        <h3 className="text-base font-semibold">Register Service</h3>
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" role="presentation" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="register-service-title" className="bg-card border border-border rounded-lg w-full max-w-md p-5 sm:p-6 space-y-4">
+        <h3 id="register-service-title" className="text-base font-semibold">Register service</h3>
         <form onSubmit={submit} className="space-y-3">
           {[
             { label: "Name *", key: "name", placeholder: "my-service" },
@@ -101,14 +113,14 @@ function AddServiceModal({ onClose, onAdded }: { onClose: () => void; onAdded: (
           ].map(f => (
             <div key={f.key}>
               <label className="text-xs text-muted-foreground block mb-1">{f.label}</label>
-              <input className="w-full h-8 px-3 text-sm bg-input border border-border rounded-md text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              <input aria-label={f.label.replace(" *", "")} autoFocus={f.key === "name"} className="w-full h-8 px-3 text-sm bg-input border border-border rounded-md text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                 value={(form as any)[f.key]} onChange={e => setForm(prev => ({ ...prev, [f.key]: e.target.value }))}
                 placeholder={f.placeholder} required={f.key === "name"} />
             </div>
           ))}
           <div>
             <label className="text-xs text-muted-foreground block mb-1">Type</label>
-            <select className="w-full h-8 px-3 text-sm bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            <select aria-label="Service type" className="w-full h-8 px-3 text-sm bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               value={form.type} onChange={e => setForm(prev => ({ ...prev, type: e.target.value }))}>
               {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
@@ -128,7 +140,7 @@ export default function ServicesPage() {
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
-  const [restarting, setRestarting] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   useEffect(() => {
     load();
@@ -165,23 +177,13 @@ export default function ServicesPage() {
     finally { setChecking(null); }
   }
 
-  async function restartService(id: string) {
-    setRestarting(id);
-    try {
-      const res = await fetch(`/api/services/${id}/restart`, { method: "POST" });
-      if (!res.ok) { toast.error("Restart failed"); return; }
-      toast.success("Service restarting...");
-      setTimeout(() => load(), 1000);
-    } catch { toast.error("Restart failed"); }
-    finally { setRestarting(null); }
-  }
-
   async function deleteService(id: string) {
-    if (!confirm("Remove this service?")) return;
+    if (pendingDelete !== id) { setPendingDelete(id); return; }
     try {
       const res = await fetch(`/api/services/${id}`, { method: "DELETE" });
       if (!res.ok) { toast.error("Failed to remove service"); return; }
       toast.success("Service removed");
+      setPendingDelete(null);
       load();
     } catch { toast.error("Failed to remove service"); }
   }
@@ -190,8 +192,8 @@ export default function ServicesPage() {
   const manual = services.filter(s => !s.is_auto_detected);
 
   return (
-    <div className="p-6 space-y-5 max-w-5xl">
-      <div className="flex items-start justify-between">
+    <div className="p-4 sm:p-6 space-y-5 max-w-5xl">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Services</h1>
           <p className="text-sm text-muted-foreground mt-0.5">Detected and registered Zo services, sites, and processes</p>
@@ -214,7 +216,9 @@ export default function ServicesPage() {
       </div>
 
       {loading ? (
-        <div className="text-sm text-muted-foreground">Loading...</div>
+        <div className="space-y-4" aria-label="Loading services">
+          {[0,1,2].map(i => <div key={i} className="h-24 rounded-lg border border-border bg-card animate-pulse" />)}
+        </div>
       ) : services.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground border border-dashed border-border rounded-lg">
           <Server size={24} className="mx-auto mb-3 opacity-30" />
@@ -229,7 +233,7 @@ export default function ServicesPage() {
                 <span className="text-xs font-medium text-muted-foreground">Auto-Detected ({autoDetected.length})</span>
               </div>
               {autoDetected.map(svc => (
-                <ServiceRow key={svc.id} svc={svc} onCheck={checkService} onDelete={deleteService} onRestart={restartService} checking={checking === svc.id} restarting={restarting === svc.id} />
+                <ServiceRow key={svc.id} svc={svc} onCheck={checkService} onDelete={deleteService} onCancelDelete={() => setPendingDelete(null)} checking={checking === svc.id} confirmingDelete={pendingDelete === svc.id} />
               ))}
             </div>
           )}
@@ -239,7 +243,7 @@ export default function ServicesPage() {
                 <span className="text-xs font-medium text-muted-foreground">Registered ({manual.length})</span>
               </div>
               {manual.map(svc => (
-                <ServiceRow key={svc.id} svc={svc} onCheck={checkService} onDelete={deleteService} onRestart={restartService} checking={checking === svc.id} restarting={restarting === svc.id} />
+                <ServiceRow key={svc.id} svc={svc} onCheck={checkService} onDelete={deleteService} onCancelDelete={() => setPendingDelete(null)} checking={checking === svc.id} confirmingDelete={pendingDelete === svc.id} />
               ))}
             </div>
           )}

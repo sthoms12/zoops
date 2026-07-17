@@ -101,6 +101,13 @@ export default function HealthPage() {
   };
 
   const si = snap ? (statusInfo[snap.overall_status as keyof typeof statusInfo] || statusInfo.warning) : null;
+  const details = snap?.details ?? {};
+  const warnings: string[] = details.warnings ?? [];
+  const components = details.components ?? {};
+  const componentLabels: Record<string, string> = {
+    host: "Host resources", services: "Services",
+    discovery: "Discovery", application: "Application",
+  };
 
   return (
     <div className="p-6 space-y-6 max-w-5xl">
@@ -122,8 +129,29 @@ export default function HealthPage() {
           <div className={cn("text-3xl font-bold", si.color)}>{si.label}</div>
           <div className="flex-1">
             <p className="text-xs text-muted-foreground">Last check: {fmtRelative(snap.timestamp)}</p>
-            {snap.stale_workflows > 0 && <p className="text-xs text-blue-400 mt-0.5">{snap.stale_workflows} workflow(s) stale</p>}
+            <p className="text-xs text-muted-foreground mt-0.5">Composite status across host, services, discovery, and application errors</p>
           </div>
+        </div>
+      )}
+
+      {snap && Object.keys(components).length > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          {Object.entries(components).map(([key, value]) => (
+            <div key={key} className="bg-card border border-border rounded-lg p-3">
+              <p className="text-xs text-muted-foreground">{componentLabels[key] ?? key}</p>
+              <p className={cn("text-sm font-medium mt-1 capitalize",
+                value === "healthy" ? "text-emerald-400" : value === "failed" ? "text-red-400" : "text-yellow-400")}>{String(value)}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {snap && warnings.length > 0 && (
+        <div className="rounded-lg border border-yellow-500/25 bg-yellow-500/5 p-4">
+          <h2 className="text-sm font-medium text-yellow-400 flex items-center gap-2 mb-2"><AlertCircle size={14} /> Needs attention</h2>
+          <ul className="space-y-1.5">
+            {warnings.map((warning, index) => <li key={index} className="text-sm text-muted-foreground">{warning}</li>)}
+          </ul>
         </div>
       )}
 
@@ -189,6 +217,10 @@ export default function HealthPage() {
               <div className="bg-card border border-border rounded-lg p-4">
                 <h3 className="text-xs font-medium mb-3">Operations</h3>
                 <CheckRow label="No stale workflows" ok={snap.stale_workflows === 0} />
+                <CheckRow label="No monitored service failures" ok={details.checks?.servicesOk ?? null} />
+                <CheckRow label="All monitored services checked" ok={details.checks?.servicesChecked ?? null} />
+                <CheckRow label="Discovery data fresh" ok={details.checks?.discoveryFresh ?? null} />
+                <CheckRow label="No recent application errors" ok={details.checks?.recentErrorsClear ?? null} />
                 <CheckRow label="Disk under 80%" ok={snap.disk_used_percent === null ? null : snap.disk_used_percent < 80} />
                 <CheckRow label="Memory under 85%" ok={snap.mem_used_percent === null ? null : snap.mem_used_percent < 85} />
               </div>

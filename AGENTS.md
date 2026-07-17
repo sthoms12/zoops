@@ -17,8 +17,11 @@ server.ts          Hono API server (port 50165 dev / prod from zosite.json)
 
 backend-lib/
   db.ts            SQLite init, schema, generateId(), now()
+  automations.ts   Snapshot reconciliation, provenance, schedule classification
+  dashboard.ts     Exception-first summary and inventory derivation
   discovery.ts     Workspace scanner — finds zo-sites, services, DBs, skills
-  health.ts        System health check (uptime, disk, mem, load, versions)
+  health.ts        Composite host/service/application health and check history
+  validation.ts    Mutation payload validation and input bounds
   seed.ts          Seeds demo data if DB is empty
 
 src/
@@ -33,24 +36,6 @@ data/
   zoops.db         SQLite database (runtime, gitignored)
 ```
 
-## Pages
-
-| Route | Page | Purpose |
-|---|---|---|
-| `/` | Command Center | Stats, upcoming automations, latest health snapshot |
-| `/discovery` | Discovery | Auto-detected workspace items by type |
-| `/changelog` | Changelog | Diff between discovery scans — added/removed items |
-| `/sites` | Sites & Services | Zo sites, space pages, and published service surfaces |
-| `/services` | Services | Zo services + HTTP health checks |
-| `/automations` | Automations | Zo scheduled agents cached from `data/automations-snapshot.json` |
-| `/automations/:id` | AutomationDetail | Schedule, delivery method, and notes for one automation |
-| `/calendar` | Schedule | 14-day view of upcoming automation runs |
-| `/skills-personas` | SkillsPersonas | Catalog of workspace skills + personas |
-| `/health` | Health | Live system check + ZoOps operational checks |
-| `/logs` | Logs | Live tail of /dev/shm/*.log files with severity coloring |
-| `/explorer` | DB Explorer | Read-only SQLite browser — list tables, run SELECT queries |
-| `/settings` | Settings | Persistent key/value config via SQLite |
-
 ## Dev Server Startup
 
 **Important:** The dev script must NOT use `bun --hot` — it conflicts with Vite's own server.
@@ -61,10 +46,7 @@ bun run dev        # starts Hono on :50165, Vite on :50166 (proxied)
 bun run prod       # builds then starts production server on :50165
 ```
 
-If the server crashes, kill port 50165 and restart:
-```bash
-kill $(lsof -ti :50165) 2>/dev/null; cd /home/workspace/zoops && nohup bash -c 'NODE_ENV=development bun run server.ts' > /dev/shm/zosite-50165.log 2>&1 &
-```
+The Zo Site runner manages the development process. Do not kill arbitrary port owners or implement process-control actions inside ZoOps.
 
 ## Vite Dev Proxy Architecture
 
@@ -92,20 +74,16 @@ When a user asks you to install ZoOps, follow these exact steps:
 
 ---
 
-## SQLite Schema (key tables)
-
-- `services` — detected/registered services, endpoint, last health check
-- `skills_personas` — workspace skill/persona catalog
-- `discovered_items` — auto-scan results from discovery engine
-- `scan_deltas` — diff between consecutive discovery scans (added/removed items)
-- `health_snapshots` — point-in-time system health records
-- `zo_automations` — Zo scheduled agents cached from a real local snapshot; do not seed fake/example rows
-- `app_events` — backend error log (pruned after 30 days)
-- `settings` — arbitrary key/value config
-
 ## Key Decisions
 
 - **SQLite**: all state is persisted in `data/zoops.db`
-- **No Zo API calls**: ZoOps reads the local filesystem directly (no round-trips)
-- **Discovery**: scans `/dev/shm/*.log`, `zosite.json` files, `Skills/`, `.sqlite` files, zo.space route snapshot
-- **Background refresh**: discovery + services + health snapshots refresh every 5 minutes automatically
+- **Local-first**: normal operation makes no Zo API calls; optional automation sync requires the AI setting plus explicit per-run confirmation
+- **Discovery**: scans `/dev/shm/*.log`, `zosite.json` files, `Skills/`, and `.sqlite` files; Space inventory is synchronized separately from Zo's route API
+- **Space discovery**: fetches `https://api.zo.computer/space/routes` with the runtime identity token, caches metadata only in ignored `data/space-routes-snapshot.json`, includes page routes and non-`/api` HTML surfaces, and never anonymously health-checks private routes
+- **Background refresh**: discovery inventory, eligible public HTTP health checks, and composite health snapshots refresh every 5 minutes automatically; private/non-HTTP inventory is excluded from unchecked counts; AI sync never runs in the background
+- **Automation inventory**: cached schedules are informational, show their synchronization age, and never contribute to operational health; stale `next_run` values stay hidden
+- **Health**: current status is derived from host, monitored services, discovery freshness, and application errors; service checks retain latency and failure history
+- **Service control**: monitoring is read-only; restart/process-kill behavior is intentionally unavailable because managed hosting owns process lifecycle
+- **Secrets**: stored external reporting tokens are write-only through the settings API and are never returned to the browser
+- **Release checks**: run `bun run check`, then `bun run smoke` against a running production instance; also verify SQLite integrity and `setup.sh` syntax
+- **Discovery regression checks**: unit tests must cover live payload normalization and route classification; smoke tests must reject relative Space endpoints. A status-only API smoke test is insufficient because stale inventories can still return HTTP 200.
